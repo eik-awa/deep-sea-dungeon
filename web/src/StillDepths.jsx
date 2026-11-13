@@ -15,7 +15,7 @@ import {
   Sparkles, X, Package, Compass, Activity,
   Droplet, Moon, Aperture,
   Lock, Unlock, BookOpen, FlaskConical, Settings, Waypoints, PlayCircle,
-  Repeat, ArrowLeftRight,
+  Repeat, ArrowLeftRight, Hammer,
 } from "lucide-react";
 import ICON_IMG from "./assets/icons/index.js";
 import MESSAGES from "./messages.json";
@@ -553,7 +553,6 @@ const ri = (a, b) => Math.floor(rnd(a, b + 1));
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 let UID = 1;
 const uid = () => `u${UID++}_${Date.now() % 100000}`;
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // レアリティ抽選。field: "weight"(物資) / "crewWeight"(クルー)
 // luck>0 で高レア寄り(残骸・ボス報酬など)
@@ -571,52 +570,136 @@ function rollRarity(luck = 0, field = "weight", depth = 50) {
   return RARITIES[0];
 }
 
-// クルーの永続レベル(名簿の type ごとに meta.crewLevels で管理)。名簿は8種のクルー職
-// そのものだけで、レアリティは別の名簿枠を作らない(実際の絵は職種ごとに1種類しか無いため、
-// レアリティで名簿を水増ししても「大人数いるように見えて実は同じ8人」になってしまう)。
-// 育成は「戦って少しずつ」「強化画面で武器を消費して」の2通りで、この8種を直接強くする形にする。
-// 1レベルにつきHP/攻撃力+3%。最大20レベル(+60%)で頭打ちにし、際限ない成長にしない。
-const CREW_LEVEL_MAX = 20;
-const CREW_LEVEL_BONUS_PER = 0.03;
-function crewLevelOf(crewLevels, typeId) {
-  return Math.min(CREW_LEVEL_MAX, Math.max(0, (crewLevels || {})[typeId] || 0));
-}
+// クルーは基礎ステータスのみ(永続レベルは廃止。[[roguelike-redesign]] によりダイブ毎の
+// ランダム編成へ転換したため、名簿(type)側に育成値を持たせる意味が無くなった)。
 function makeCrew(depth, opts = {}) {
   const typeId = opts.type || pick(Object.keys(CREW_TYPES));
   const t = CREW_TYPES[typeId];
   // レアリティは名簿(永続)には影響しない演出上の値として残しているが、常に std 固定にする
-  // (名簿の水増しをやめ、強さは crewLevels 側の育成に一本化するため)。
+  // (名簿の水増しをやめているため)。
   const rar = rarityOf(opts.rarity || "std");
   const idx = rarityIdx(rar.id);
   const scale = 1 + (depth - 1) * 0.05;
-  const level = crewLevelOf(opts.crewLevels, typeId);
-  const levelMul = 1 + level * CREW_LEVEL_BONUS_PER;
-  const maxHp = Math.round(t.hp * rar.mult * scale * levelMul);
+  const maxHp = Math.round(t.hp * rar.mult * scale);
   const band = gearBandOf(depth); // 見た目は発見した海域帯(浅/中/深)で変わる
   return {
     id: uid(), kind: "crew", type: typeId, name: CREW_NAMES[typeId][idx],
     rarity: rar.id, asset: `${t.asset}_${band}`, band,
-    maxHp, hp: maxHp, atk: Math.round(t.atk * rar.mult * scale * levelMul),
+    maxHp, hp: maxHp, atk: Math.round(t.atk * rar.mult * scale),
     gear: null, weapon: null, cd: 0, buffAtk: 0, guard: 0, down: false,
-    level,
   };
 }
 
+// 鍛冶 ― 装備(武器/防具)の基礎ステータス(baseHp/baseAtk/baseDef)に対する永続倍率。
+// 1レベルにつき+4%、最大15レベル(+60%)で頭打ちにする(旧クルー永続レベルと同じ上限感)。
+const FORGE_LV_MAX = 15;
+const FORGE_BONUS_PER = 0.04;
+// 強化素材(meta.forgeMaterial、数値)を鍛冶の燃料として選んだことを示す特別なID。
+// 持ち越し品一覧の実アイテムIDとは衝突しない固定文字列にしてある。
+const FORGE_MATERIAL_ID = "__forgeMaterial__";
+// 2026-11-09: 「レベルごとに減衰して複数アイテムが必要なように」「最大レベルまでには
+// なかなか到達しないように、何度も周回するイメージで」という要望を受けて追加。
+// 以前は「1回の適用で必ず+1〜+5レベル」という固定レートだったため、最大15レベルまで
+// 多くても十数回の適用で到達できてしまっていた。ここからは「レベルを1つ上げるのに
+// 必要な素材(unit)の量」自体をレベルが上がるほど指数的に増やし、上位レベルほど
+// 複数の素材を束ねて使わないと1レベルも進まないようにする。
+// unit の定義: 強化素材(meta.forgeMaterial)は1個=1unit、消耗品はレア度に応じて
+// (☆の数、rarityIdx+1)unit ―― 旧システムの「1回の適用で得られるレベル数」をそのまま
+// unit数に横流ししているので、換算基準自体は変えていない。
+// 各レベルの必要unit数: 1,4,8,13,19,26,34,43,53,64,75,88,102,116,131(合計777unit)。
+// 平均的な1潜航あたりの遺物・消耗品の入手量を踏まえると、1本の武器を最大まで鍛えるには
+// 数十回規模の周回が要る見積もり(詳細は WEAPON-ICON-PROMPTS.md ではなく memory 参照)。
+function forgeLevelCost(lv) {
+  return Math.ceil((lv + 1) ** 1.8);
+}
+// 鍛冶で複数の素材(unit値の配列、適用する順)をまとめて1個の装備に適用した結果を
+// 計算する純粋関数。プレビュー表示(ForgeOverlay)と実際の適用(forgeGear)の両方から
+// 同じこの関数を呼ぶことで、「プレビューで見えた結果」と「実際に適用された結果」が
+// 必ず一致するようにする(ズレがあると「見た目は上がったのに実際は違う」不具合の元になる)。
+// 最大レベルに達した後は残りの unit を消費しない(consumedCount で呼び出し側に伝え、
+// 呼び出し側はそれより後ろの素材を消費・除去しないようにする=無駄遣いしない)。
+function simulateForge(startLv, startProgress, fuelUnits) {
+  let lv = startLv, progress = startProgress, consumedCount = 0;
+  for (const u of fuelUnits) {
+    if (lv >= FORGE_LV_MAX) break;
+    progress += u;
+    consumedCount += 1;
+    while (lv < FORGE_LV_MAX && progress >= forgeLevelCost(lv)) {
+      progress -= forgeLevelCost(lv);
+      lv += 1;
+    }
+  }
+  if (lv >= FORGE_LV_MAX) progress = 0;
+  return { lv, progress, levelsGained: lv - startLv, consumedCount };
+}
+function gearForgeBase(item) {
+  return {
+    hp: item.baseHp ?? item.hp ?? 0,
+    atk: item.baseAtk ?? item.atk ?? 0,
+    def: item.baseDef ?? item.def ?? 0,
+  };
+}
+// forgeLv を指定値に設定し、base から再計算する(加算の積み重ねではなく毎回 base から
+// 計算し直すため、何度呼んでも丸め誤差が蓄積しない)。
+function applyForgeLv(item, lv) {
+  const base = gearForgeBase(item);
+  const mul = 1 + lv * FORGE_BONUS_PER;
+  return {
+    ...item,
+    baseHp: base.hp, baseAtk: base.atk, baseDef: base.def,
+    forgeLv: lv,
+    hp: Math.round(base.hp * mul),
+    atk: Math.round(base.atk * mul),
+    def: Math.round(base.def * mul),
+  };
+}
+// 鍛冶の燃料として消費できる物。回復キット等の通常の消耗品(kind:"item")が対象。
+// 遺物は個別アイテムとしてストレージに残らなくなった(帰還時に強化素材へ自動変換される。
+// relicMaterialValue 参照)ため、ここでの判定対象から外れている。
+// 「拾った瞬間に別の形で即時反映される」特殊な消耗品(異層コア=継承枠+1、残響片そのもの、
+// 標本)は、通常ストレージに留まることがほぼ無いうえ、燃料に回せてしまうと本来の専用効果
+// より価値が目減りして見えるため除外する。
+const FORGE_FUEL_ITEM_KINDS = ["heal", "healAll", "cd", "bomb", "guard"];
+function isForgeFuel(it) {
+  if (!it) return false;
+  if (it.kind === "item") return FORGE_FUEL_ITEM_KINDS.includes(CONSUMABLES[it.itemId]?.kind);
+  return false;
+}
+// 遺物1つが鍛冶の「強化素材」何個ぶんに変換されるか(レア度が高いほど多い)。
+// 従来、鍛冶の燃料として直接消費した時の伸び幅(rarityIdx(fuel.rarity)+1 レベル分)と
+// 同じ基準にしてあるので、変換しても価値は目減りしない。
+function relicMaterialValue(relic) {
+  return rarityIdx(relic.rarity) + 1;
+}
+
+// suit/moduleは同じ1枠(c.gear)を取り合う一方、weaponは独立した1枠(c.weapon)を単独で
+// 占有する。単純な3等分(各1/3)だと「装備(suit/module)に関係するドロップ」が合計で
+// weaponの2倍の頻度になり(どちらが来てもc.gearの更新候補になるため)、weaponだけ
+// 出現が薄く感じられる。「武器が全然出ない」という報告はこの構造的な偏りが原因と判断し、
+// weaponの枠自体の当選率をsuit+moduleの合計と同じ(50%)まで引き上げた。
+const GEAR_SLOT_TABLE = [["suit", 25], ["module", 25], ["weapon", 50]];
+function pickGearSlot() {
+  const total = GEAR_SLOT_TABLE.reduce((a, [, w]) => a + w, 0);
+  let roll = Math.random() * total;
+  for (const [id, w] of GEAR_SLOT_TABLE) { roll -= w; if (roll <= 0) return id; }
+  return GEAR_SLOT_TABLE[GEAR_SLOT_TABLE.length - 1][0];
+}
 function makeGear(depth, opts = {}) {
-  const slot = opts.slot || pick(Object.keys(GEAR_TYPES));
+  const slot = opts.slot || pickGearSlot();
   const g = GEAR_TYPES[slot];
   const rar = opts.rarity ? rarityOf(opts.rarity) : rollRarity(opts.luck || 0, "weight", depth);
   const idx = rarityIdx(rar.id);
   const band = gearBandOf(depth);
   const bandMul = GEAR_BAND_MUL[band];
   const s = 1 + depth * 0.02;
+  const hp = Math.round(g.hp * rar.mult * bandMul * s);
+  const atk = Math.round(g.atk * rar.mult * bandMul * s);
+  const def = Math.round(g.def * rar.mult * (band === "deep" ? 1.5 : band === "mid" ? 1.2 : 1));
   return {
     id: uid(), kind: "gear", slot, band,
     name: GEAR_NAMES[slot][band][idx], rarity: rar.id,
     asset: `${slot}_${band}_${idx + 1}`,
-    hp: Math.round(g.hp * rar.mult * bandMul * s),
-    atk: Math.round(g.atk * rar.mult * bandMul * s),
-    def: Math.round(g.def * rar.mult * (band === "deep" ? 1.5 : band === "mid" ? 1.2 : 1)),
+    hp, atk, def, baseHp: hp, baseAtk: atk, baseDef: def, forgeLv: 0, forgeProgress: 0,
   };
 }
 
@@ -646,25 +729,65 @@ function makeConsumable(idOverride, opts = {}) {
     rarity: id === "core" || id === "shard" ? "abyss" : id === "specimen" ? "rare" : "std" };
 }
 
-// 序盤(深度1〜5)は敵のHP/ATKを少しだけ抑える(6以降は通常どおり)。
-// 属性の相性が悪いクルーだけで組んでも、ただ攻撃するだけで安定して抜けられるようにするための手加減。
-const rookieMercy = (depth) => (depth >= 6 ? 1 : 0.72 + (depth - 1) * 0.05);
+// 敵のHP/ATK/防御を深度に応じて底上げするための手加減。深度1〜30(海域1〜3)は32%で
+// 据え置き、そこから深度100(100%)まで1本のランプでなだらかに上げる(「ここで手加減が
+// 終わる」という境界そのものを無くし、崖を原理的に作らない)。
+// (2026-11-06 difficulty sim: 姉妹作ダンジョンローグを参考に「海域3くらいまでは普通に
+// 遊べば到達可能」を実際にシミュレータ(scripts/sim-depth-balance.mjs)で検証して調整した。
+// 旧式(depth>=8で手加減終了)は、未投資の新規プレイヤーが深度6〜8(海域1後半)で
+// ほぼ全滅する崖になっていた上、投資を積んでも海域2のボス(深度20)をほぼ誰も倒せて
+// いなかった(シミュレータで判明)。原因は主に2つ: ①この手加減が深度8で終わるのに対し、
+// 装備やスキルによる成長はそれよりずっとゆっくりとしか積み上がらない、②ボス
+// (makeBoss)には元々この手加減が一切適用されていなかった(下のbossMercy参照)。
+// 2026-11-08追記: 上記の調整後もユーザーから「海域3で、5人編成でも敵1体倒すのに
+// 4ターンかかり歯が立たない」という報告があり、シミュレータに「敵を1体倒すまでの
+// ラウンド数」という診断(diagnoseTTK)を追加して検証したところ、同じ状況
+// (編成拡大スキルだけに投資し火力/HP系スキルは未投資の5人編成、深度25)を再現でき、
+// 平均4.1ラウンドかかることを確認した。手加減の傾きをなだらかにしただけでは深度25
+// 時点の手加減(当時56%)がまだ重すぎたため、海域1〜3(深度1〜30)は32%で据え置く
+// 「平らな底」にした上で、海域4(深度31以降)から100%へ向けて上げていく形に変更。
+// あわせて、敵の防御(def)は固定値の減算(strike()参照)のためHPだけ手加減しても
+// 1発あたりの実ダメージが伸びにくい(TTKが縮まりにくい)と判明し、defもmercyの対象に
+// 加えた。結果、深度25のTTKは平均4.1→2.3ラウンドまで短縮し、海域3クリア率も
+// 大きく改善した(詳細はdifficulty-rebalance-nov6メモリの追記を参照)。
+// 2026-11-08再追記: 「海域3で敵1体に4ターン」の修正後、今度は「難易度を下げすぎた
+// (海域3は体力150くらいが良い)」という報告があり、平らな底の値を32%→40%へ微調整。
+// 深度25時点の通常戦TTKは2.3→2.9ラウンド(崖の修正前は4.1ラウンドだったので、
+// そこへ戻るほどではない)。
+const rookieMercy = (depth) => (depth <= 30 ? 0.40 : depth >= 100 ? 1 : 0.40 + (depth - 30) * ((1 - 0.40) / 70));
+// ボス専用の手加減。通常戦(rookieMercy)と違い、ボスはこれまで深度に関わらず常に
+// 100%の強さで出ており、これが「海域を超えられない」の最大の原因だった(通常戦は
+// 手加減で何とか切り抜けられても、その海域の締めくくりであるボスだけ手加減が無いまま
+// ぶつかり、そこで止まる)。海域1〜3のボスは弱め、海域4以降は従来通りの強さに戻す
+// (「海域3くらいまでは普通に遊べば到達可能、本当の難しさは海域4から」という狙い)。
+const BOSS_MERCY_BY_ZONE = [0.4, 0.42, 0.46, 1];
+const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
 
 function makeEnemy(bookId, depth) {
   const b = ENEMY_BOOK[bookId];
   const mercy = rookieMercy(depth);
   const hp = Math.round((22 + depth * 9) * b.hpK * rnd(0.92, 1.08) * mercy);
   const atk = Math.round((5 + depth * 1.05) * b.atkK * mercy);
+  // 装甲(def)もHP/ATKと同じ手加減(mercy)の対象にする。以前はHP/ATKだけ手加減され、
+  // defは常に100%のままだった。ダメージ計算(strike())はdefを「割合」ではなく「固定値の
+  // 減算」として扱うため、HPが手加減で減っていてもdefが変わらないと、1発あたりの実ダメージ
+  // (atk-def)が伸びず、敵1体を倒すのに必要な手数(ターン数)がHPの減り方ほど縮まらない
+  // (「1体倒すのに4ターンかかる」という報告の主因の一つ)。
+  const def = Math.round((b.def + Math.floor(depth / 14)) * mercy);
   return {
     id: uid(), bookId, name: b.name, asset: b.asset,
-    hp, maxHp: hp, atk, def: b.def + Math.floor(depth / 14),
+    hp, maxHp: hp, atk, def,
     weak: b.weak, resist: b.resist,
     poison: !!b.poison, burn: !!b.burn, drain: !!b.drain, stun: !!b.stun,
     scanned: false, paralyzed: 0, paralyzeImmune: 0, burning: 0, exposed: 0, anomaly: false, boss: false,
   };
 }
 function makeAnomaly(depth) {
-  const hp = Math.round(70 + depth * 12);
+  // 異常個体(レアキャラ)は元々rookieMercyの対象外で、通常敵が手加減で80〜150程度に
+  // 抑えられている中、異常個体だけ無手加減(深度25で370)のまま出ていた。「レアキャラの
+  // 体力が全然減ってない」という報告の直接原因だったため、通常敵と同じmercyを適用する。
+  const mercy = rookieMercy(depth);
+  const hp = Math.round((70 + depth * 12) * mercy);
   const zi = zoneOf(depth);
   const A = ANOMALIES[zi];
   return {
@@ -676,13 +799,21 @@ function makeAnomaly(depth) {
 function makeBoss(depth) {
   const z = zoneOf(depth);
   const B = ZONES[z].boss;
-  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45));
+  const mercy = bossMercy(depth);
+  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45) * mercy);
   return {
     id: uid(), bookId: B.id, name: B.name, asset: B.asset,
-    hp, maxHp: hp, atk: Math.round((5 + depth * 1.05) * 1.35), def: 3 + z * 2,
+    // defもmakeEnemyと同じ理由でmercyの対象にする(理由はmakeEnemy側のコメント参照)。
+    hp, maxHp: hp, atk: Math.round((5 + depth * 1.05) * 1.35 * mercy), def: Math.round((3 + z * 2) * mercy),
     weak: B.weak, resist: B.resist, boss: true, anomaly: false,
     burn: !!B.burn, drain: !!B.drain, stun: !!B.stun,
-    scanned: true, paralyzed: 0, paralyzeImmune: 0, burning: 0, exposed: 0, charge: false, summoned: 0,
+    // 最終ボス(final)だけは、走査(観測士のスキル)で見破るまで本当の弱点を一切出さない
+    // 「擬態」状態(veiled)で始まる。他のボスは常にscanned:trueで弱点が最初から見えるが、
+    // この個体だけは未走査の雑魚と同じ「?」表示になり、見破るまでは何を当てても耐性
+    // 扱い(AFF_R固定)+毎ターン自己再生する。「気づきが無いと倒せない」を狙った専用演出
+    // (strike()のveiled分岐とenemyPhase()のターン終了処理、scanner技のveiled解除を参照)。
+    scanned: !B.final, veiled: !!B.final,
+    paralyzed: 0, paralyzeImmune: 0, burning: 0, exposed: 0, charge: false, summoned: 0,
     summons: B.summons, chargeLine: B.chargeLine, bigLine: B.bigLine, summonLine: B.summonLine,
     final: !!B.final,
   };
@@ -695,8 +826,12 @@ function encounterFor(depth) {
   const avail = z.enemies.slice(0, Math.min(z.enemies.length, 3 + l));
   let count = l <= 2 ? ri(1, 2) : l <= 6 ? 2 : ri(2, 3);
   if (zoneOf(depth) >= 4) count = Math.max(count, 2);
-  // 序盤(深度1〜5)は単体戦のみ。「ただ攻撃するだけ」でも安定して抜けられるように
-  if (depth <= 5) count = 1;
+  // 序盤は単体戦になりやすくする。以前は「深度7まで単体・8から通常」という崖だったが、
+  // 深度32〜48の間で単体戦の確率がなだらかに100%→0%へ下がる確率的な移行にして、
+  // 複数戦が増えるタイミングそのものに崖を作らないようにした(rookieMercy/bossMercy
+  // と同じ2026-11-06のシミュレータ調整。詳細は rookieMercy のコメント参照)。
+  const soloChance = Math.max(0, Math.min(1, (48 - depth) / 16));
+  if (Math.random() < soloChance) count = 1;
   const list = Array.from({ length: count }, () => makeEnemy(pick(avail), depth));
   if (Math.random() < 0.07) list.push(makeAnomaly(depth)); // 7%で異常個体
   return list;
@@ -773,7 +908,7 @@ const SKILL_TREE = [
   { id: "bagIII", name: "果てなき収納", cat: "探索", cost: 25, req: "bagII",
     desc: "収納枠 20 → 26。高レアスキル(残響片25)。", struct: { bag: 6 } },
   { id: "relicFloor", name: "遺物の常備", cat: "探索", cost: 10, req: null,
-    desc: "潜航開始時の遺物枠の下限が 3 になる。", struct: { relicFloor: 3 } },
+    desc: "潜航中に同時に装着できる遺物の上限が 3 になる。", struct: { relicFloor: 3 } },
   { id: "wreckLuck", name: "残骸の目利き", cat: "探索", cost: 6, req: null,
     desc: "残骸・戦利品のレア度がわずかに上がる。", effect: { type: "dropLuck", value: 0.2 } },
   { id: "signalSense", name: "救難感度I", cat: "探索", cost: 6, req: null,
@@ -857,6 +992,15 @@ function skillPrereqsMet(skill, skills) {
   if (skill.req) return !!skills?.[skill.req];
   return true;
 }
+// 前提スキルの一覧と、それぞれ習得済みかどうか(reqAll/req どちらも)。姉妹作ダンジョン
+// ローグの「前提が複数あるスキルで何が足りないか分からない」対策を取り込んだもの。
+// 深海戦航はスキルツリーの全ノードを常に名前付きで表示する設計(ネタバレ防止の
+// 「???」隠蔽が無い)ため、姉妹作の最終版と違って前提の名前を隠す必要が無く、常に
+// フルで返してよい。
+function skillPrereqList(skill, skills) {
+  const ids = skill.reqAll || (skill.req ? [skill.req] : []);
+  return ids.map((id) => ({ id, name: SKILL_BY_ID[id]?.name || id, owned: !!skills?.[id] }));
+}
 
 /* ------------------------------------------------------------
    スキルツリーの円環レイアウト ― 中心(残響核)から6系統が枝分かれして
@@ -899,76 +1043,164 @@ function skillIconFor(s) {
   if (s.id.startsWith("mermaidBond")) return Sparkles;
   return SK_CAT_META[s.cat]?.icon || Sparkles;
 }
-const SK_RING_BASE = 58;  // 中心(核)から最初の輪までの最小距離
-const SK_RING_GAP = 66;   // 輪と輪(前提→次)の最小間隔
-const SK_ARC = 52;        // 1系統が占める扇の角度(系統間に隙間を残す)
-const SK_MIN_SEP = 46;    // 同じ輪に並ぶノード同士の最低中心間距離(px)。重なり防止の要。
+// 文字列からシード値を作る簡易ハッシュ(FNV-1a)。スキルIDから決定的な乱数を作るために使う
+// (Math.random だと、ページを開き直すたびにツリーの形が変わってしまう)。
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+// mulberry32: シード付き疑似乱数生成器。同じ文字列からは毎回同じ数列が得られる。
+function seededRandom(seed) {
+  let a = seed;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const SK_EDGE_LEN = 58;      // 前提→次をつなぐ枝1本あたりの目標の長さ
+const SK_EDGE_JITTER = 20;   // 枝ごとにこの範囲で伸び縮みさせ、非対称な見た目を作る
+const SK_HUB_LEN = 78;       // 中心(核)から各系統の根(root)までの目標距離
+const SK_MIN_SEP = 56;       // ノード同士の最低中心間距離(px)。重なり防止の要。
+const SK_REPEL_K = 16;       // ノード同士の反発力の強さ
+const SK_GRAVITY_K = 0.022;  // 中心へ寄せる弱い引力(反発だけだと際限なく広がってしまうため)
+const SK_ITERS = 600;        // 力学シミュレーションの反復回数
+const SK_EDGE_K = 0.06;         // 主たる前提(parentOf)とのバネの強さ
+const SK_EDGE_K_RELATED = 0.022; // reqAllで複数の前提を持つ場合、主以外とのバネは弱くする
+                                  // (関連はあるが、主系統の階層・形は崩さない程度の緩い引力)
+// スキルツリーの配置 ― 中心(残響核)から枝分かれして広がる、非対称な配置をワールド座標
+// (px, 原点=中心)で1回だけ計算する。SKILL_TREE は静的データなので、モジュール読み込み時に
+// 一度だけ求めればよい。
+// 以前は「カテゴリごとに均等な角度の扇+同心円の輪」という幾何学的に整いすぎたレイアウト
+// だったため、「もっと非対称で、間隔も開けた」見た目にしたいという要望を受け、前提→次を
+// バネ、ノード同士を反発力とみなす簡易な力学シミュレーション(force-directed graph)で
+// 配置し直した。初期位置はカテゴリごとの大まかな方角+決定的な乱数のジッターから始め、
+// シミュレーションで重なりをほどきながら自然な間隔へ収束させる。
 function buildSkillLayout() {
   const cats = SKILL_CATS;
   const n = cats.length;
-  const pos = {}; // id -> { x, y, depth, cat }
-  const parentOf = {};
-  const catMaxR = {};
-  cats.forEach((cat, ci) => {
-    const baseAngle = -90 + (360 / n) * ci; // 12時の方向から時計回りに均等配置
+  const parentOf = {};   // id -> 主たる前提(階層・初期半径の計算に使う。従来通り1つだけ)
+  const allReqOf = {};   // id -> その前提すべて(reqAll の場合は複数。線を全部引くために使う)
+  const edges = []; // { a, b, len, k } — a/b はスキルID、根は "__hub__" につながる
+
+  cats.forEach((cat) => {
     const list = SKILL_TREE.filter((s) => s.cat === cat);
     const ids = new Set(list.map((s) => s.id));
     const childOf = {};
     list.forEach((s) => {
-      const parents = s.reqAll || (s.req ? [s.req] : []);
-      const p = parents.find((x) => ids.has(x));
-      parentOf[s.id] = p || null;
+      const parents = (s.reqAll || (s.req ? [s.req] : [])).filter((x) => ids.has(x));
+      allReqOf[s.id] = parents;
+      const p = parents[0] || null;
+      parentOf[s.id] = p;
       if (p) (childOf[p] = childOf[p] || []).push(s.id);
     });
     const hasParent = new Set(Object.values(childOf).flat());
     const roots = list.filter((s) => !hasParent.has(s.id)).map((s) => s.id);
-    let leafCounter = 0;
-    const depth = {};
-    const slot = {};
-    // 葉(末端スキル)に等間隔の角度スロットを振り、親は子スロットの中間値を取る
-    // (Reingold-Tilford 風の単純な整列)。総葉数で割って [0,1) → 扇の角度へ写す。
-    const assign = (id, d) => {
-      depth[id] = d;
-      const kids = childOf[id] || [];
-      if (kids.length === 0) { slot[id] = leafCounter; leafCounter += 1; return [slot[id], slot[id]]; }
-      let lo = Infinity, hi = -Infinity;
-      kids.forEach((k) => { const [klo, khi] = assign(k, d + 1); lo = Math.min(lo, klo); hi = Math.max(hi, khi); });
-      slot[id] = (lo + hi) / 2;
-      return [lo, hi];
-    };
-    roots.forEach((r) => assign(r, 0));
-    const total = Math.max(leafCounter, 1);
+    roots.forEach((r) => {
+      const rnd = seededRandom(hashStr(r + "_hub"));
+      edges.push({ a: "__hub__", b: r, len: SK_HUB_LEN + (rnd() - 0.5) * SK_EDGE_JITTER });
+    });
+    list.forEach((s) => {
+      // 複数の前提(reqAll)を持つスキル(例: 全属性の極意を求める「弱点看破の徹底」)は、
+      // 主たる前提(parentOf、階層・初期半径の基準)には通常のバネを、それ以外の前提には
+      // 弱いバネを追加する。「関連があるという感じは出したいが、線が重なるくらいなら
+      // 前後関係(厳密な階層上の位置)が多少ずれても構わない」という方針で、主系統の
+      // ツリー形状を崩さない範囲で緩く引き寄せるだけにしてある。
+      allReqOf[s.id].forEach((reqId) => {
+        const isPrimary = reqId === parentOf[s.id];
+        const rnd = seededRandom(hashStr(s.id + "_" + reqId + "_edge"));
+        const len = (isPrimary ? SK_EDGE_LEN : SK_EDGE_LEN * 1.3) + (rnd() - 0.5) * 2 * SK_EDGE_JITTER;
+        edges.push({ a: reqId, b: s.id, len, k: isPrimary ? undefined : SK_EDGE_K_RELATED });
+      });
+    });
+  });
 
-    // 深さごとのノード数を数え、その輪が SK_MIN_SEP を保てる最低半径を求める。
-    // 固定の等差(SK_RING_BASE + depth*SK_RING_GAP)だけに頼ると、内側の狭い輪に
-    // ノードが何個も同時に乗る系統(探索・火力など)で重なってしまうため、
-    // 「その輪の人数だけの弧の長さが要る」分だけ外側へ押し出す。
-    const countByDepth = {};
-    list.forEach((s) => { countByDepth[depth[s.id]] = (countByDepth[depth[s.id]] || 0) + 1; });
-    const maxDepth = Math.max(0, ...Object.values(depth));
-    const radiusByDepth = {};
-    let prevR = 0;
-    for (let d = 0; d <= maxDepth; d++) {
-      const cnt = countByDepth[d] || 1;
-      const neededByCount = (SK_MIN_SEP * cnt) / ((SK_ARC * Math.PI) / 180);
-      const r = Math.max(SK_RING_BASE + d * SK_RING_GAP, prevR + SK_RING_GAP, neededByCount);
-      radiusByDepth[d] = r;
-      prevR = r;
+  // 中心(hub)から何ホップ離れているか(初期半径の見積りに使う)
+  const depth = {};
+  function depthOf(id) {
+    if (depth[id] != null) return depth[id];
+    const p = parentOf[id];
+    const d = p ? depthOf(p) + 1 : 1;
+    depth[id] = d;
+    return d;
+  }
+  SKILL_TREE.forEach((s) => depthOf(s.id));
+
+  // 初期位置: カテゴリごとの基準角(12時から時計回りに均等)+決定的なジッター。
+  // 完全にランダムな初期配置だと枝同士が絡まりやすいため、大まかな方角だけは
+  // カテゴリで揃えておき、シミュレーションで細部をほどく。
+  const pos = { __hub__: { x: 0, y: 0 } };
+  cats.forEach((cat, ci) => {
+    const baseAngle = -90 + (360 / n) * ci;
+    const list = SKILL_TREE.filter((s) => s.cat === cat);
+    list.forEach((s, i) => {
+      const rnd = seededRandom(hashStr(s.id + "_init"));
+      const angleJitter = (rnd() - 0.5) * 34;
+      const spread = (i - (list.length - 1) / 2) * 7;
+      const radiusJitter = (rnd() - 0.5) * 32;
+      const d = depth[s.id];
+      const r = SK_HUB_LEN + (d - 1) * SK_EDGE_LEN + radiusJitter;
+      const angle = baseAngle + spread + angleJitter;
+      const rad = (angle * Math.PI) / 180;
+      pos[s.id] = { x: Math.cos(rad) * r, y: Math.sin(rad) * r };
+    });
+  });
+
+  // 力学シミュレーション: 全ノード対に反発力、前提→次のエッジにバネ力、中心への弱い
+  // 引力(重力)を同時に働かせ、毎回全ノードをまとめて動かす(順序依存のブレを防ぐ)。
+  const allIds = SKILL_TREE.map((s) => s.id);
+  for (let iter = 0; iter < SK_ITERS; iter++) {
+    const disp = {};
+    allIds.forEach((id) => { disp[id] = { x: 0, y: 0 }; });
+
+    for (let i = 0; i < allIds.length; i++) {
+      for (let j = i + 1; j < allIds.length; j++) {
+        const ai = allIds[i], bi = allIds[j];
+        const a = pos[ai], b = pos[bi];
+        let dx = a.x - b.x, dy = a.y - b.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 < 1e-4) { dx = (i - j) % 2 === 0 ? 0.05 : -0.05; dy = 0.05; d2 = dx * dx + dy * dy; }
+        const d = Math.sqrt(d2);
+        const force = (SK_MIN_SEP * SK_MIN_SEP * SK_REPEL_K) / d2;
+        const fx = (dx / d) * force, fy = (dy / d) * force;
+        disp[ai].x += fx; disp[ai].y += fy;
+        disp[bi].x -= fx; disp[bi].y -= fy;
+      }
     }
 
-    let maxR = 0;
-    list.forEach((s) => {
-      const t = total <= 1 ? 0.5 : (slot[s.id] + 0.5) / total;
-      const angle = baseAngle - SK_ARC / 2 + t * SK_ARC;
-      const r = radiusByDepth[depth[s.id]];
-      const rad = (angle * Math.PI) / 180;
-      pos[s.id] = { x: Math.cos(rad) * r, y: Math.sin(rad) * r, angle, depth: depth[s.id], r, cat };
-      maxR = Math.max(maxR, r);
+    edges.forEach((e) => {
+      const a = pos[e.a], b = pos[e.b];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.max(1, Math.hypot(dx, dy));
+      const diff = d - e.len;
+      const k = e.k ?? SK_EDGE_K;
+      const fx = (dx / d) * diff * k, fy = (dy / d) * diff * k;
+      if (e.a !== "__hub__") { disp[e.a].x += fx; disp[e.a].y += fy; }
+      disp[e.b].x -= fx; disp[e.b].y -= fy;
     });
-    catMaxR[cat] = maxR;
+
+    allIds.forEach((id) => {
+      disp[id].x -= pos[id].x * SK_GRAVITY_K;
+      disp[id].y -= pos[id].y * SK_GRAVITY_K;
+    });
+
+    allIds.forEach((id) => { pos[id] = { x: pos[id].x + disp[id].x, y: pos[id].y + disp[id].y }; });
+  }
+
+  let maxRadius = 0;
+  allIds.forEach((id) => { maxRadius = Math.max(maxRadius, Math.hypot(pos[id].x, pos[id].y)); });
+
+  const catCentroid = {};
+  cats.forEach((cat) => {
+    const list = SKILL_TREE.filter((s) => s.cat === cat);
+    const sx = list.reduce((a, s) => a + pos[s.id].x, 0) / list.length;
+    const sy = list.reduce((a, s) => a + pos[s.id].y, 0) / list.length;
+    catCentroid[cat] = { x: sx, y: sy };
   });
-  const maxRadius = Math.max(...Object.values(catMaxR), SK_RING_BASE);
-  return { pos, parentOf, catMaxR, maxRadius };
+
+  return { pos, parentOf, allReqOf, catCentroid, maxRadius };
 }
 const SKILL_LAYOUT = buildSkillLayout();
 
@@ -1002,6 +1234,9 @@ const storageCapOf = (meta) => (meta?.storageCap || 50) + skillStructural(meta?.
 // 編成枠(基本3人・スキルツリーで最大8人まで拡張)
 const PARTY_BASE = 3, PARTY_MAX = 8;
 const partyCap = (skills) => Math.min(PARTY_MAX, PARTY_BASE + skillStructural(skills).crewSlots);
+// 出航編成の再抽選1回あたりの残響片コスト。無料だと「狙った編成が出るまで押し続ける」が
+// 成立してしまいランダム性の意味が薄れるため、スキルツリーと同じ通貨で少額の対価を課す。
+const CREW_REROLL_COST = 2;
 // スキルツリー再設計時、失効スキルの分だけ残響片を全額還元する
 // 世代2の再設計で廃止されたスキルの「当時のコスト」。migrateSkillTree の全額還元に使う。
 // 現在の SKILL_TREE には既に存在しないため、還元額を正しく計算するにはここに残しておく必要がある。
@@ -1025,30 +1260,38 @@ function migrateSkillTree(meta) {
   return { ...meta, skills, shards: (meta.shards || 0) + refund, skillTreeGen: SKILLTREE_GEN, skillRefund: refund };
 }
 
-// 名簿(meta.roster)と永久レベル(meta.crewLevels)を、旧「type:rarity」キー形式から
-// 現行の「type」単独キー形式へ変換する。以前は名簿がレアリティ別の枠(最大8×5=40枠)を
-// 持っていたが、実際のクルー絵は職種ごとに1種類しか無いためレアリティ枠を廃止した。
-// この変換をしないと、旧セーブの "harpoon:elite" のようなキーが現行コードの
-// CREW_TYPES[type] 判定に一致せず、名簿・強化画面から静かに消えてしまう
-// (プレイヤーには「所持していたクルーが消えた」ように見える不具合になる)。
-// 同じ職種で複数レアリティ枠のレベルを持っていた場合は、その中で最も高いレベルを採用する
-// (合算すると水増しになり、切り捨てると損失になるため)。何度実行しても安全(冪等)。
+// 名簿(meta.roster)を、旧「type:rarity」キー形式から現行の「type」単独キー形式へ変換する。
+// 以前は名簿がレアリティ別の枠(最大8×5=40枠)を持っていたが、実際のクルー絵は職種ごとに
+// 1種類しか無いためレアリティ枠を廃止した。この変換をしないと、旧セーブの "harpoon:elite"
+// のようなキーが現行コードの CREW_TYPES[type] 判定に一致せず、名簿から静かに消えてしまう
+// (プレイヤーには「所持していたクルーが消えた」ように見える不具合になる)。何度実行しても
+// 安全(冪等)。
 function migrateCrewRoster(meta) {
   const roster = meta.roster || [];
-  const crewLevels = meta.crewLevels || {};
   const newRoster = [];
   const seen = new Set();
   for (const r of roster) {
     const type = typeof r === "string" ? r.split(":")[0] : r;
     if (CREW_TYPES[type] && !seen.has(type)) { seen.add(type); newRoster.push(type); }
   }
-  const newCrewLevels = {};
-  for (const [key, level] of Object.entries(crewLevels)) {
-    const type = key.split(":")[0];
-    if (!CREW_TYPES[type]) continue;
-    newCrewLevels[type] = Math.max(newCrewLevels[type] || 0, level || 0);
+  return { ...meta, roster: newRoster };
+}
+
+// クルー永続レベル(meta.crewLevels)の廃止に伴う一回限りの移行。各職種のレベルの合計分を
+// 残響片として全額還元し、crewLevels フィールド自体は削除する(1レベル=1残響片。旧仕様の
+// 強化画面で支払ったアーティファクトの価値をできるだけ単純に引き継ぐための換算で、
+// 厳密な等価換算ではない)。crewLevelsRefunded フラグで一度だけ実行し、以後は何もしない
+// (冪等)。
+function migrateCrewLevelsToShards(meta) {
+  if (meta.crewLevelsRefunded) {
+    if (!meta.crewLevels) return meta;
+    const { crewLevels: _drop, ...rest } = meta;
+    return rest;
   }
-  return { ...meta, roster: newRoster, crewLevels: newCrewLevels };
+  const crewLevels = meta.crewLevels || {};
+  const refund = Object.values(crewLevels).reduce((sum, lv) => sum + Math.max(0, lv || 0), 0);
+  const { crewLevels: _drop, ...rest } = meta;
+  return { ...rest, shards: (meta.shards || 0) + refund, crewLevelsRefunded: true };
 }
 
 /* ------------------------------------------------------------
@@ -1060,8 +1303,11 @@ const GAME_KEY = "deep-sea-dungeon-game-v1";
 // の追加など)したため世代を1つ進める。migrateSkillTree() が旧世代で購入済みだった
 // 廃止スキル(carryFloor9〜20 等)分の残響片を自動で全額還元する。
 const SKILLTREE_GEN = 2;
+// デバッグ機能そのものの一時停止スイッチ。ユーザー指示で一旦すべて無効化した
+// (true に戻せば、下の端末判定に従ってデバッグ機能が復活する)。
+const DEBUG_FEATURES_ENABLED = false;
 // デバッグ端末(native が document 生成前に注入 / URL に ?debug でも可)
-const DEBUG = (typeof window !== "undefined" &&
+const DEBUG = DEBUG_FEATURES_ENABLED && (typeof window !== "undefined" &&
   (window.__IS_DEBUG__ === true || /[?&]debug\b/.test(window.location?.search || "")));
 const DEFAULT_META = {
   roster: [],
@@ -1078,9 +1324,9 @@ const DEFAULT_META = {
   // こちらは1つの共通プールとして種類を問わず数える。スキルツリーで拡張できる。
   storageCap: 50,
   carried: [],
-  // クルーの永続レベル。{ type: level } の形(名簿は職種のみ・全8種)。海域の初回クリアで
-  // 自動的に少しずつ上がるほか、「強化」画面で持ち越した武器を消費して直接上げられる。
-  crewLevels: {},
+  // 遺物は帰還すると(鍛冶専用の)強化素材という1種類の数へ統一して変換される
+  // (詳細は relicMaterialValue / forgeGear を参照)。
+  forgeMaterial: 0,
   scanned: {},
   // ── 観測記録(図鑑) ──
   seen: {},          // { [bookId]: true }  遭遇済み
@@ -1093,25 +1339,50 @@ const DEFAULT_META = {
   // ── アイテム保護 ──
   protectRare: true,
   protectHeals: false,
+  // 地点を離れる前に、未回収の戦利品(g.drops)があれば確認を挟むか。既定 ON。
+  // OFF にすると、確認なしでそのまま置いていく(拾い忘れの確認が煩わしいプレイヤー向け)。
+  confirmLeaveDrops: true,
   // ── 広告(リワード共通・1日3回) ──
   rewardAd: null,    // { date, count }
 };
+// 遺物をストレージの個別アイテムから「強化素材」という1種類の数へ統一したため、旧セーブの
+// meta.carried に残っている遺物アイテムは、そのレア度ぶんの強化素材へ一度だけ変換して除去する。
+function migrateRelicsToMaterial(meta) {
+  const relics = (meta.carried || []).filter((it) => it.kind === "relic");
+  if (relics.length === 0) return meta;
+  const gained = relics.reduce((sum, r) => sum + relicMaterialValue(r), 0);
+  return {
+    ...meta,
+    carried: meta.carried.filter((it) => it.kind !== "relic"),
+    forgeMaterial: (meta.forgeMaterial || 0) + gained,
+  };
+}
 async function loadMeta() {
   try {
     const s = localStorage.getItem(SAVE_KEY);
     if (s) {
-      const parsed = JSON.parse(s);
-      const migrated = migrateCrewRoster(migrateSkillTree({ ...DEFAULT_META, ...parsed }));
-      // migrateSkillTree(廃止スキルの削除・残響片の還元)/ migrateCrewRoster(名簿・
-      // crewLevels の type:rarity → type 変換)の結果はここで確定させて保存する。保存せず
-      // React state だけに乗せていると、変換された直後に他の操作を何もしないままアプリを
-      // 終了した場合に変換結果が失われ、次回起動時にまた同じ旧形式から移行することになる
-      // (crewLevels の Math.max マージは冪等だが、保存を怠ると毎回同じ変換をやり直す
-      // 無駄が生じるだけでなく、旧形式のままの meta がどこかで再度書き込まれた場合に
-      // 上書きされて消える窓ができてしまう)。
+      let parsed;
+      try {
+        parsed = JSON.parse(s);
+      } catch (parseErr) {
+        // 壊れたセーブを握りつぶして消す前に、生テキストを別キーへ退避する(サポート対応・
+        // 手動復旧用。握りつぶすだけだと、壊れた原因の調査も復旧も一切できなくなる)。
+        try { localStorage.setItem(SAVE_KEY + ".corrupt_backup", s); } catch (e2) {}
+        return { ...DEFAULT_META };
+      }
+      const migrated = migrateRelicsToMaterial(migrateCrewLevelsToShards(migrateCrewRoster(migrateSkillTree({ ...DEFAULT_META, ...parsed }))));
+      // migrateSkillTree(廃止スキルの削除・残響片の還元)/ migrateCrewRoster(名簿の
+      // type:rarity → type 変換)/ migrateCrewLevelsToShards(crewLevels 廃止に伴う残響片
+      // 還元)/ migrateRelicsToMaterial(遺物アイテム廃止に伴う強化素材への還元)の結果は
+      // ここで確定させて保存する。保存せず React state だけに乗せていると、
+      // 変換された直後に他の操作を何もしないままアプリを終了した場合に変換結果が失われ、
+      // 次回起動時にまた同じ旧形式から移行することになる(各変換は冪等だが、保存を怠ると
+      // 毎回同じ変換をやり直す無駄が生じるだけでなく、旧形式のままの meta がどこかで
+      // 再度書き込まれた場合に上書きされて消える窓ができてしまう)。
       const rosterChanged = JSON.stringify(migrated.roster) !== JSON.stringify(parsed.roster || []);
-      const levelsChanged = JSON.stringify(migrated.crewLevels) !== JSON.stringify(parsed.crewLevels || {});
-      if (migrated.skillTreeGen !== (parsed.skillTreeGen || 1) || rosterChanged || levelsChanged) {
+      const levelsRefunded = migrated.crewLevelsRefunded && !parsed.crewLevelsRefunded;
+      const relicsMigrated = (parsed.carried || []).some((it) => it.kind === "relic");
+      if (migrated.skillTreeGen !== (parsed.skillTreeGen || 1) || rosterChanged || levelsRefunded || relicsMigrated) {
         await saveMeta(migrated);
       }
       return migrated;
@@ -1128,16 +1399,22 @@ async function saveMeta(m) {
    一般的な放置・カジュアル系アプリの目安(1枠あたり3〜6回、合計15〜20回/日)に合わせて
    1枠あたり1日6回とした(復活6+2倍物資6+インタースティシャル6=合計18回/日)。
    以前は復活・2倍物資が1つの共有プール(合計3回)で、枠ごとの回数としてはかなり少なかった。
+   2026-11-08: 「2倍物資」は視聴タイミング(表示条件)を未調整のまま頻発しうるため、
+   他の枠より抑えて1日5回に変更(下のREWARD_AD_DAILY_LIMIT_BY_CONTEXT参照)。
 ------------------------------------------------------------ */
 const REWARD_AD_DAILY_LIMIT = 6;
+const REWARD_AD_DAILY_LIMIT_BY_CONTEXT = { double: 5 };
+const rewardAdDailyLimit = (context) => REWARD_AD_DAILY_LIMIT_BY_CONTEXT[context] ?? REWARD_AD_DAILY_LIMIT;
+// 日付境界は JST 固定(端末のタイムゾーンに依存させない)。以前は端末のローカル日付だった
+// ため、端末のタイムゾーンを変えるだけで1日の視聴上限がリセットできてしまっていた。
 const rewardAdTodayKey = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const d = new Date(Date.now() + 9 * 3600_000);
+  return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
 };
 const rewardAdUsesLeft = (meta, context) => {
   const ra = meta?.rewardAd;
   const count = ra && ra.date === rewardAdTodayKey() ? (ra.counts?.[context] || 0) : 0;
-  return Math.max(0, REWARD_AD_DAILY_LIMIT - count);
+  return Math.max(0, rewardAdDailyLimit(context) - count);
 };
 const consumeRewardAdUse = (meta, context) => {
   const today = rewardAdTodayKey();
@@ -1155,7 +1432,14 @@ function saveGameState(g) {
 function loadGameState() {
   try {
     const s = localStorage.getItem(GAME_KEY);
-    return s ? JSON.parse(s) : null;
+    if (!s) return null;
+    try {
+      return JSON.parse(s);
+    } catch (parseErr) {
+      // 壊れた中断セーブを握りつぶして消す前に、生テキストを別キーへ退避する(meta と同様)。
+      try { localStorage.setItem(GAME_KEY + ".corrupt_backup", s); } catch (e2) {}
+      return null;
+    }
   } catch (e) { return null; }
 }
 function clearGameState() {
@@ -1236,8 +1520,12 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   85%  { opacity: .6; }
   100% { transform: translate(var(--drift), -108vh) scale(1.1); opacity: 0; }
 }
-/* 深度上昇の瞬間だけ、数秒間ぼこぼこっと溢れるバースト気泡(1回限りで消える) */
-.sd-bubble.burst { animation-name: sdBubbleBurst; animation-timing-function: ease-out; animation-iteration-count: 1; }
+/* 深度上昇の瞬間だけ、数秒間ぼこぼこっと溢れるバースト気泡(1回限りで消える)。
+   animation-fill-mode: forwards が無いと、1回限りの再生が終わった瞬間にブラウザが
+   アニメ適用前の素の見た目(transform無し・不透明度1)に戻してしまい、画面外まで
+   昇りきって消えたはずの泡が bottom:-30px の位置(画面下端)に実体として再び見える
+   実バグになる(終端キーフレームの opacity:0 のまま止めることで解消する)。 */
+.sd-bubble.burst { animation-name: sdBubbleBurst; animation-timing-function: ease-out; animation-iteration-count: 1; animation-fill-mode: forwards; }
 @keyframes sdBubbleBurst {
   0%   { transform: translate(0, 0) scale(.5); opacity: 0; }
   6%   { opacity: 1; }
@@ -1267,6 +1555,33 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.035); }
 }
 
+/* 2026-11-12: 海域(ステージ)そのものが切り替わった瞬間だけ挟む専用のカット演出。
+   深度ゲージの小さい通知(sd-depth-notice、毎回出る)とは別物で、画面全体を覆い、
+   タップでも早送り(スキップ)できるようにする。z-indexはスキルツールチップ(80)より
+   高くし、万一の重なりでも必ず最前面に出す。 */
+.sd-zone-cut { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 10px; text-align: center;
+  background: #020510; cursor: pointer;
+  animation: sdZoneCutFade 2.8s cubic-bezier(.2,.7,.2,1) forwards; }
+.sd-zone-cut .zc-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .4; }
+.sd-zone-cut .zc-vig { position: absolute; inset: 0;
+  background: radial-gradient(ellipse 80% 60% at 50% 50%, transparent 30%, rgba(2,5,16,.88) 100%); }
+.sd-zone-cut .zc-num { position: relative; font-family: var(--mono); font-size: 13px; letter-spacing: .4em;
+  color: var(--cyan); text-shadow: 0 0 16px rgba(79,214,232,.6); }
+.sd-zone-cut .zc-name { position: relative; font-family: var(--display); font-weight: 700;
+  font-size: clamp(30px, 9vw, 52px); letter-spacing: .14em; color: var(--ink);
+  text-shadow: 0 0 40px rgba(79,214,232,.4); }
+.sd-zone-cut .zc-depth { position: relative; font-family: var(--mono); font-size: 12px;
+  letter-spacing: .2em; color: var(--ink-dimmer); }
+.sd-zone-cut .zc-line { position: relative; width: 120px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--cyan-soft), transparent); margin: 4px 0; }
+@keyframes sdZoneCutFade {
+  0%   { opacity: 0; }
+  10%  { opacity: 1; }
+  80%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 .sd-stage { position: relative; z-index: 2; width: 100%; max-width: 560px;
   min-height: 100vh; display: flex; flex-direction: column;
   /* Dynamic Island / ノッチを避けるため safe-area-inset-top を使用 */
@@ -1275,6 +1590,10 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 /* 潜航画面は画面全体をスクロールさせず、スクロールは敵領域(.sd-field)の中だけに閉じ込める */
 .sd-root-dive { height: 100dvh; overflow: hidden; }
 .sd-root-dive .sd-stage { min-height: 0; height: 100dvh; padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px + 84px); }
+/* 下部タブバー(HomeTabBar、position:fixed、約84px)を表示しない画面・場面では、
+   そのぶんの下余白を確保しない。確保したままだと、ログやフッターボタンの下に
+   意味のない空白ができてしまう(実バグ)。 */
+.sd-root-dive .sd-stage.sd-stage-no-tabbar { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px); }
 .sd-root-dive .sd-field { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
 /* 行動ボタン(攻撃・技・収納)を、クルー一覧のすぐ下・ログより上に置く。
    マークアップの並びは変えず、表示順序だけを flex order で入れ替える。
@@ -1324,6 +1643,10 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 /* ── 敵スキャン領域 ── */
 .sd-field { display: flex; align-items: center; align-content: center; justify-content: center;
   gap: 10px; flex-wrap: wrap; padding: 10px 0 10px; min-height: 160px; flex: 1; position: relative; }
+/* 2026-11-12: 戦闘以外の単一イベントカード(関所・残骸等)は上寄せにする。縦中央寄せのまま
+   カードが画面より高くなると、中央寄せの性質上scrollTop=0でも上半分が見えない
+   (真ん中あたりから表示されたように見える)ため。 */
+.sd-field.top { align-items: flex-start; align-content: flex-start; }
 
 /* ── ボス戦シネマ表示(大きく見せつつ、ログ等を圧迫しないようレイアウト予約は控えめに。
    画像自体はそれより大きく置き、入り切らない分は overflow:hidden で下側だけ見切れさせる) ── */
@@ -1366,19 +1689,34 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-bar { height: 5px; background: rgba(0,0,0,.55); margin-top: 6px; overflow: hidden; border-radius: 4px; }
 .sd-bar i { display: block; height: 100%; background: var(--cyan); transition: width .3s ease; border-radius: 4px; }
 .sd-bar.boss i { background: linear-gradient(90deg, var(--danger), var(--amber)); }
-.sd-hpnum { font-family: var(--mono); font-size: 9px; color: var(--ink-dimmer); margin-top: 3px; letter-spacing: .05em; }
+.sd-hpnum { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dimmer); margin-top: 3px; letter-spacing: .05em; }
 /* height を固定(min-height ではなく)し overflow:hidden にすることで、弱点/耐性/状態異常
    タグがどれだけ増えても(ボスなど)カードの高さが絶対に変わらないようにする。4個を超える分は
    EnemyCard 側で数秒おきに切り替えて表示する(ページング)ので、情報自体は失われない。 */
+/* 2026-11-11: 文字サイズの底上げ(8.5px→11px)でタグ1行の実高さが増え、固定40pxでは
+   2行目が数px見切れる(クリップされる)ようになっていたため、48pxへ広げた。 */
 .sd-tags { display: flex; justify-content: center; align-content: flex-start;
-  gap: 3px; margin-top: 5px; flex-wrap: wrap; height: 40px; overflow: hidden; position: relative; }
-.sd-tag { font-family: var(--mono); font-size: 8.5px; padding: 2px 6px; letter-spacing: .05em; border: 1px solid; border-radius: 6px; }
+  gap: 3px; margin-top: 5px; flex-wrap: wrap; height: 48px; overflow: hidden; position: relative; }
+.sd-tag { font-family: var(--mono); font-size: 11px; padding: 2px 6px; letter-spacing: .05em; border: 1px solid; border-radius: 6px; }
 .sd-tag.w { color: var(--amber); border-color: rgba(255,210,127,.45); }
 .sd-tag.r { color: var(--ink-dimmer); border-color: rgba(120,190,220,.22); }
 .sd-tag.q { color: var(--ink-dim); border-color: rgba(120,190,220,.22); border-style: dashed; }
 .sd-tag.st { color: var(--danger); border-color: rgba(255,123,107,.4); }
 .sd-tag-page { position: absolute; right: 0; bottom: 0; font-family: var(--mono); font-size: 7.5px;
   color: var(--ink-dimmer); letter-spacing: .05em; }
+
+/* 通常戦闘で敵が3体以上出る編成は、3体が1行に収まるようカードを小さくする(ボス戦は対象外)。
+   既定サイズ(150px)のままだと3体合計で画面幅を超え、狭い端末では折り返してしまう。 */
+.sd-field.compact { gap: 8px; }
+.sd-enemy.compact { width: 104px; padding: 6px 4px 8px; }
+.sd-enemy.compact .sd-eicon { margin-top: -8px; }
+.sd-enemy.compact .sd-ename { font-size: 12px; }
+.sd-enemy.compact .sd-hpnum { font-size: 11px; }
+.sd-enemy.compact .sd-tags { height: 32px; gap: 2px; }
+.sd-enemy.compact .sd-tag { font-size: 7.5px; padding: 1px 4px; }
+@media (max-width: 380px) {
+  .sd-enemy.compact { width: 90px; }
+}
 
 /* 浮遊ダメージ */
 .sd-float { position: absolute; left: 50%; top: 4%; transform: translateX(-50%);
@@ -1396,15 +1734,15 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-cc.down { opacity: .42; }
 .sd-cc.acted { opacity: .58; }
 .sd-cc .sd-cname { font-size: 11.5px; font-weight: 700; margin: 2px 0 1px; line-height: 1.25; }
-.sd-cc .sd-crole { font-family: var(--mono); font-size: 8.5px; color: var(--ink-dim); letter-spacing: .04em; }
-.sd-cc .sd-chp { font-family: var(--mono); font-size: 9px; color: var(--ink-dim); margin-top: 4px; letter-spacing: .04em; }
+.sd-cc .sd-crole { font-family: var(--mono); font-size: 11px; color: var(--ink-dim); letter-spacing: .04em; }
+.sd-cc .sd-chp { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dim); margin-top: 4px; letter-spacing: .04em; }
 .sd-cbar { height: 5px; background: rgba(0,0,0,.5); margin-top: 3px; overflow: hidden; border-radius: 4px; }
 .sd-cbar i { display: block; height: 100%; background: var(--ok); transition: width .3s ease; border-radius: 4px; }
 .sd-cbar.low i { background: var(--danger); }
-.sd-badge { position: absolute; top: 7px; right: 8px; font-family: var(--mono); font-size: 8px;
+.sd-badge { position: absolute; top: 7px; right: 8px; font-family: var(--mono); font-size: 11px;
   letter-spacing: .06em; color: var(--ink-dimmer); }
 .sd-badge.cd { color: var(--amber); }
-.sd-chip { display: inline-block; font-family: var(--mono); font-size: 8px; padding: 0 5px;
+.sd-chip { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 0 5px;
   border: 1px solid var(--line-2); border-radius: 5px; color: var(--ink-dim); margin-right: 2px; letter-spacing: .05em; }
 
 /* ── 行動バー ── */
@@ -1421,19 +1759,21 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-btn.amber { border-color: var(--amber); color: var(--amber); }
 .sd-btn.amber:active { background: rgba(255,210,127,.14); }
 .sd-btn.on { border-color: var(--amber); color: var(--amber); background: rgba(255,210,127,.14); }
-.sd-btn.sm { padding: 7px 11px; font-size: 10.5px; letter-spacing: .05em; min-height: 36px; }
-.sd-btn:disabled { opacity: .32; cursor: default; box-shadow: none; }
+/* 2026-11-10: 姉妹作のUI視認性レビューを取り込み、小さいボタンも最低11px/40pxに引き上げ、
+   無効時もラベルが読める濃さ(.32→.45)にした。 */
+.sd-btn.sm { padding: 7px 11px; font-size: 11px; letter-spacing: .05em; min-height: 40px; }
+.sd-btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
 /* 大ボタン: 攻撃・スキル用 */
 .sd-btn-lg { min-height: 56px; padding: 8px 6px; font-size: 15px; letter-spacing: .12em;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; }
-.sd-btn-lg-sub { font-size: 9px; font-weight: 400; letter-spacing: .05em; opacity: 0.65; font-family: var(--mono); }
+.sd-btn-lg-sub { font-size: 11.5px; font-weight: 400; letter-spacing: .05em; opacity: 0.65; font-family: var(--mono); }
 /* 照準中(対象選択中)のボタンを強調 — 押せば今の照準を破棄してもう一方へすり替わる */
 .sd-btn-lg.aiming { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber), 0 0 14px rgba(255,210,127,.28); }
 .sd-prompt { font-family: var(--mono); font-size: 11px; color: var(--amber); letter-spacing: .06em; }
 
 /* ── ログ ── */
 .sd-log { margin-top: 8px; padding: 7px 12px; border: 1px solid var(--line); background: var(--hull);
-  font-family: var(--mono); font-size: 10.5px; color: var(--ink-dim); line-height: 1.8;
+  font-family: var(--mono); font-size: 12px; color: var(--ink-dim); line-height: 1.8;
   min-height: 58px; max-height: 96px; overflow-y: auto; -webkit-overflow-scrolling: touch;
   display: flex; flex-direction: column; border-radius: 12px; }
 .sd-log b { color: var(--cyan); font-weight: 600; }
@@ -1482,9 +1822,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-cell:active { border-color: var(--line-2); }
 .sd-cell.on { border-color: var(--amber); box-shadow: 0 0 0 1px rgba(255,210,127,.4); }
 .sd-cell .sd-nm { font-size: 12px; font-weight: 700; margin: 4px 0 2px; line-height: 1.35; }
-.sd-cell .sd-mt { font-family: var(--mono); font-size: 9.5px; color: var(--ink-dim); line-height: 1.6; min-height: 30px; }
-.sd-cell .sd-hint { font-family: var(--mono); font-size: 9px; margin-top: 3px; }
-.sd-cell .sd-act { font-family: var(--mono); font-size: 9px; color: var(--cyan); margin-top: auto; padding-top: 6px; letter-spacing: .07em; }
+.sd-cell .sd-mt { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dim); line-height: 1.6; min-height: 30px; }
+.sd-cell .sd-hint { font-family: var(--mono); font-size: 11.5px; margin-top: 3px; }
+.sd-cell .sd-act { font-family: var(--mono); font-size: 11.5px; color: var(--cyan); margin-top: auto; padding-top: 6px; letter-spacing: .07em; }
 .sd-rar { font-size: 12px; font-weight: 800; letter-spacing: .02em; line-height: 1;
   display: inline-block; padding: 3px 7px; border-radius: 6px; white-space: nowrap;
   border: 1px solid rgba(4,18,26,.55); text-shadow: 0 1px 0 rgba(255,255,255,.25); }
@@ -1493,9 +1833,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
    (出航編成など、一覧が長くなりがちな画面で「潜航する」等の決定ボタンを毎回スクロール
    せず押せるようにする)。 */
 .sd-scroll-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
-.sd-fixed-footer { flex-shrink: 0; padding: 0 2px calc(env(safe-area-inset-bottom,0px) + 14px);
+.sd-fixed-footer { flex-shrink: 0; padding: 10px 2px calc(env(safe-area-inset-bottom,0px) + 14px);
   background: linear-gradient(180deg, transparent, var(--abyss) 30%); }
-.sd-note { font-family: var(--mono); font-size: 10.5px; color: var(--danger);
+.sd-note { font-family: var(--mono); font-size: 12px; color: var(--danger);
   border: 1px solid rgba(255,123,107,.35); padding: 7px 11px; margin-top: 10px; line-height: 1.6;
   border-radius: 10px; }
 .sd-hr { height: 1px; background: var(--line); margin: 12px 0; }
@@ -1508,18 +1848,18 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-review-icon.on { border-color: var(--rc, var(--amber)); box-shadow: 0 0 0 1px var(--rc, var(--amber)); }
 .sd-review-icon.sel { box-shadow: 0 0 0 2px var(--ink); }
 .sd-review-icon .chk { position: absolute; right: -4px; bottom: -4px; width: 16px; height: 16px;
-  border-radius: 50%; background: var(--rc, var(--amber)); color: #04121a; font-size: 10px; font-weight: 800;
+  border-radius: 50%; background: var(--rc, var(--amber)); color: #04121a; font-size: 12px; font-weight: 800;
   display: flex; align-items: center; justify-content: center; }
 .sd-review-peek { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 10px 12px;
   border: 1px solid var(--line-2); border-radius: 12px; background: rgba(6,14,24,.6); }
 .sd-review-peek .nm { font-size: 12px; font-weight: 700; }
-.sd-review-peek .mt { font-family: var(--mono); font-size: 10px; color: var(--ink-dim); margin-top: 2px; }
-.sd-review-peek .pk { font-family: var(--mono); font-size: 10px; white-space: nowrap; margin-left: auto; }
-.sd-lab { font-family: var(--mono); font-size: 9.5px; color: var(--ink-dimmer);
+.sd-review-peek .mt { font-family: var(--mono); font-size: 12px; color: var(--ink-dim); margin-top: 2px; }
+.sd-review-peek .pk { font-family: var(--mono); font-size: 12px; white-space: nowrap; margin-left: auto; }
+.sd-lab { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dimmer);
   letter-spacing: .14em; margin: 10px 0 7px; border-left: 2px solid var(--line-2); padding-left: 6px; }
 /* 倍率などの数値比較を見せる簡易テーブル(遊び方タブ用)。 */
 .sd-tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
-.sd-tbl th { font-family: var(--mono); font-size: 9.5px; color: var(--ink-dimmer); font-weight: 600;
+.sd-tbl th { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dimmer); font-weight: 600;
   text-align: left; letter-spacing: .08em; padding: 5px 8px; border-bottom: 1px solid var(--line-2); }
 .sd-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-family: var(--mono); }
 .sd-tbl tr:last-child td { border-bottom: none; }
@@ -1533,7 +1873,7 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-title .sd-en { font-family: var(--display); font-weight: 700; font-size: 15px; letter-spacing: .5em;
   text-indent: .5em; color: var(--cyan); }
 .sd-title .sd-lead { color: var(--ink-dim); font-size: 12px; line-height: 2.0; }
-.sd-title .sd-stat { font-family: var(--mono); font-size: 10.5px; color: var(--ink-dimmer); letter-spacing: .07em; line-height: 1.9; }
+.sd-title .sd-stat { font-family: var(--mono); font-size: 12px; color: var(--ink-dimmer); letter-spacing: .07em; line-height: 1.9; }
 
 /* ── 案内 ── */
 .sd-coach { position: fixed; left: 12px; right: 12px; bottom: 16px; z-index: 40;
@@ -1550,7 +1890,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 @keyframes sdScroll { from { transform: translateY(44vh); } to { transform: translateY(-100%); } }
 
 /* ── ゾーン選択 ── */
-.sd-zone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
+/* 横に並べず縦1列で下へスクロールする見た目にする(カード幅は画面幅いっぱい=以前の
+   横並び時のおよそ2倍、高さは変えない)。 */
+.sd-zone-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 10px 0; }
 .sd-zone-cell { position: relative; overflow: hidden; padding: 16px 10px 12px; min-height: 118px;
   border: 1px solid var(--line); background: var(--hull); display: flex; flex-direction: column;
   align-items: center; justify-content: flex-end; gap: 1px;
@@ -1564,17 +1906,17 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-zone-cell.locked .zc-bg { opacity: .14; filter: grayscale(1); }
 .sd-zone-cell.locked::after { background: rgba(3,7,17,.72); }
 .sd-zone-cell:not(.locked):active { border-color: var(--cyan); transform: scale(.98); }
-.sd-zone-cell .zc-en { font-family: var(--mono); font-size: 8.5px; color: var(--ink-dim); letter-spacing: .12em;
+.sd-zone-cell .zc-en { font-family: var(--mono); font-size: 11px; color: var(--ink-dim); letter-spacing: .12em;
   text-shadow: 0 1px 3px rgba(0,0,0,.9); }
 .sd-zone-cell .zc-name { font-size: 13px; font-weight: 800; margin: 3px 0 1px; text-shadow: 0 1px 4px rgba(0,0,0,.9); }
-.sd-zone-cell .zc-depth { font-family: var(--mono); font-size: 9px; color: var(--ink); opacity: .85; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+.sd-zone-cell .zc-depth { font-family: var(--mono); font-size: 11.5px; color: var(--ink); opacity: .85; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
 .sd-zone-cell .zc-lock { font-size: 20px; margin-bottom: 4px; }
 
 @media (max-width: 480px) {
   .sd-gauge { display: none; }
   .sd-enemy { width: 110px; }
   .sd-enemy.boss { width: 160px; }
-  .sd-cc .sd-cname { font-size: 10.5px; }
+  .sd-cc .sd-cname { font-size: 12px; }
   .sd-cc .sd-crole { display: none; }
   .sd-tele .sd-sep { display: none; }
   .sd-title h1 { letter-spacing: .16em; text-indent: .16em; }
@@ -1604,19 +1946,19 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   width: 44px; height: 44px; flex-shrink: 0; overflow: visible; }
 .sd-cr-icon img, .sd-eicon img { filter: drop-shadow(0 2px 6px rgba(0,0,0,.5)); }
 .sd-rar-overlay { position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%);
-  font-size: 8px; padding: 1px 4px; border-radius: 5px; white-space: nowrap;
+  font-size: 11px; padding: 1px 4px; border-radius: 5px; white-space: nowrap;
   box-shadow: 0 1px 3px rgba(0,0,0,.55); z-index: 1; }
 .sd-cr-mid { flex: 1; display: flex; flex-direction: column; gap: 3px; overflow: hidden; min-width: 0; }
 .sd-cr-name { display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
 .sd-cr-nm { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sd-wchip { flex-shrink: 0; font-family: var(--mono); font-size: 8.5px; font-weight: 700;
+.sd-wchip { flex-shrink: 0; font-family: var(--mono); font-size: 11px; font-weight: 700;
   padding: 1px 5px; border: 1px solid; border-radius: 5px; letter-spacing: .04em; }
 .sd-cr-stat { display: flex; align-items: center; gap: 6px; }
 .sd-cr-bar { flex: 1; height: 5px; background: rgba(0,0,0,.55); overflow: hidden; max-width: 90px; border-radius: 4px; }
 .sd-cr-bar i { display: block; height: 100%; background: var(--ok); border-radius: 4px; }
 .sd-cr-bar.low i { background: var(--danger); }
-.sd-cr-hp { font-family: var(--mono); font-size: 8px; color: var(--ink-dimmer); white-space: nowrap; }
-.sd-cr-cd { font-family: var(--mono); font-size: 8.5px; min-width: 30px; text-align: right; color: var(--ink-dimmer); }
+.sd-cr-hp { font-family: var(--mono); font-size: 11px; color: var(--ink-dimmer); white-space: nowrap; }
+.sd-cr-cd { font-family: var(--mono); font-size: 11px; min-width: 30px; text-align: right; color: var(--ink-dimmer); }
 .sd-cr-cd.cd { color: var(--amber); }
 .sd-cr-cd.ok { color: var(--ok); }
 
@@ -1630,9 +1972,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-tip-name { font-family: var(--mono); font-size: 13px; letter-spacing: .16em;
   color: var(--amber); margin-bottom: 8px; }
 .sd-tip-desc { font-size: 12px; color: var(--ink); line-height: 1.9; }
-.sd-tip-tag { font-family: var(--mono); font-size: 9.5px; color: var(--cyan);
+.sd-tip-tag { font-family: var(--mono); font-size: 11.5px; color: var(--cyan);
   letter-spacing: .1em; margin-top: 7px; }
-.sd-tip-close { font-family: var(--mono); font-size: 9px; color: var(--ink-dimmer);
+.sd-tip-close { font-family: var(--mono); font-size: 11.5px; color: var(--ink-dimmer);
   margin-top: 11px; text-align: center; letter-spacing: .08em; }
 
 /* ── ホームタブバー(タイトル画面下部に固定) ──
@@ -1644,10 +1986,10 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   border-top: 1px solid var(--line); background: rgba(3,7,17,.92); backdrop-filter: blur(6px);
   padding: 6px 4px calc(env(safe-area-inset-bottom,0px) + 6px); }
 .sd-hometab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .04em; color: var(--ink-dimmer);
+  font-family: var(--mono); font-size: 11.5px; letter-spacing: .04em; color: var(--ink-dimmer);
   background: transparent; border: none; padding: 6px 2px; cursor: pointer; position: relative; min-height: 48px; }
 .sd-hometab.on { color: var(--cyan); }
-.sd-hometab .sd-meta-badge { position: absolute; top: 2px; right: 18%; font-family: var(--mono); font-size: 8.5px; color: var(--amber); }
+.sd-hometab .sd-meta-badge { position: absolute; top: 2px; right: 18%; font-family: var(--mono); font-size: 11px; color: var(--amber); }
 /* スキルツリー・図鑑等(.sd-fs-root.sd-fs-meta, z-index:65)を開いている間もタブバーを
    隠さないための一段高いz-index。装備・収納などの画面固有ポップアップ(.sd-fs-root無印,
    z-index:60)やモーダル確認(.sd-ov/.sd-ov.top)はこの対象ではない(overlay state を
@@ -1671,9 +2013,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-bst-zcard > * { position: relative; z-index: 2; }
 .sd-bst-zcard:active { border-color: var(--cyan); }
 .sd-bst-zcard .zdepth { position: absolute; top: 12px; left: 14px; z-index: 2; font-family: var(--mono);
-  font-size: 9.5px; color: var(--ink-dim); letter-spacing: .1em; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+  font-size: 11.5px; color: var(--ink-dim); letter-spacing: .1em; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
 .sd-bst-zcard .zn { font-size: 16px; font-weight: 800; text-shadow: 0 1px 6px rgba(0,0,0,.9); }
-.sd-bst-zcard .zp { font-family: var(--mono); font-size: 10px; color: var(--ink-dim); margin-top: 4px; text-shadow: 0 1px 4px rgba(0,0,0,.9); }
+.sd-bst-zcard .zp { font-family: var(--mono); font-size: 12px; color: var(--ink-dim); margin-top: 4px; text-shadow: 0 1px 4px rgba(0,0,0,.9); }
 .sd-bst-zcard .zc { color: var(--amber); }
 /* 海域を開いた後(一覧・詳細どちらも): その海域の背景画像をパネル全体に敷く。
    .sd-fs-root は position:fixed なので、その直下に inset:0 で1枚敷くだけで
@@ -1689,15 +2031,58 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   border-radius: 12px; text-align: center; cursor: pointer; }
 .sd-bst-cell.unseen { opacity: .5; cursor: default; }
 .sd-bst-cell.boss { border-color: rgba(255,210,127,.4); }
-.sd-bst-cell .bn { font-size: 10px; font-weight: 700; margin-top: 5px; line-height: 1.3; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.sd-bst-cell .bn { font-size: 12px; font-weight: 700; margin-top: 5px; line-height: 1.3; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 .sd-bst-icon { display: inline-flex; padding: 2px; }
+/* ── 鍛冶: 装備ピッカー(2026-11-10) ──
+   以前は装備を縦に並べた横長の行(アイコン+名前+Lv+バー+上乗せ内訳を常時全部表示)で、
+   1点あたりの専有面積が大きく一覧性が悪かった。「まず正方形くらいの小さいタイルでLvだけ
+   分かる一覧を出し、選んだら素材の一覧に切り替わる」形に変更し、詳細(上乗せ内訳等)は
+   選択後の帯(.sd-forge-picked)にだけ出すようにした。 */
+.sd-forge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.sd-forge-tile { position: relative; padding: 10px 6px 8px; border: 1px solid var(--line); background: rgba(6,14,24,.6);
+  border-radius: 12px; text-align: center; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.sd-forge-tile.picked { border-color: var(--amber); box-shadow: 0 0 0 1px rgba(255,210,127,.4); }
+.sd-forge-tile.maxed { opacity: .72; }
+.sd-forge-tile .ft-nm { font-size: 11px; font-weight: 700; line-height: 1.25;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+.sd-forge-tile .ft-lv { font-family: var(--mono); font-size: 11px; color: var(--amber); letter-spacing: .03em; }
+.sd-forge-tile .ft-lv.maxed { color: var(--ink-dimmer); }
+.sd-forge-tile .ft-bar { width: 100%; height: 4px; background: rgba(0,0,0,.5); border-radius: 3px; overflow: hidden; }
+.sd-forge-tile .ft-bar i { display: block; height: 100%; background: var(--amber); }
+/* 鍛冶の素材(肥やし)一覧: 2026-11-10、「肥やしにするアイテムは全部アイコンだけでいい」
+   という要望を受け、名前・説明文つきのCellから、アイコン+使用量バッジだけの
+   小さいタイルに変更した(弱点タグ等と同じ、情報は最小限にする方針)。 */
+.sd-forge-fuel-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.sd-forge-fuel-tile { position: relative; width: 52px; height: 52px; padding: 0; flex-shrink: 0;
+  border: 1px solid var(--line); background: rgba(6,14,24,.6); border-radius: 12px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.sd-forge-fuel-tile.on { border-color: var(--amber); box-shadow: 0 0 0 1px rgba(255,210,127,.4); }
+.sd-forge-fuel-tile .ff-badge { position: absolute; right: -4px; bottom: -4px; min-width: 16px; height: 16px; padding: 0 3px;
+  border-radius: 999px; background: var(--hull); border: 1px solid var(--line-2); color: var(--ink-dimmer);
+  font-family: var(--mono); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.sd-forge-fuel-tile.on .ff-badge { background: var(--amber); border-color: var(--amber); color: #04121a; }
+/* ── 装着先/装着する物のピッカー(2026-11-11) ──
+   以前は「誰に装着する?」の候補を、HPバー+現在装備名+ステータス内訳+専用ボタンの
+   大きな詳細カードで並べていた。タップ即装着のアイコンタイルに統一し、クルーの
+   空欄(未装備)アイコンをタップした時の「どれを装着する?」も同じ見た目で出す。 */
+.sd-equip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.sd-equip-tile { padding: 8px 4px; border: 1px solid var(--line); background: rgba(6,14,24,.6);
+  border-radius: 12px; text-align: center; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.sd-equip-tile .eq-nm { font-size: 11px; font-weight: 700; line-height: 1.25; width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-equip-tile .eq-bar { width: 100%; height: 4px; background: rgba(0,0,0,.5); border-radius: 3px; overflow: hidden; }
+.sd-equip-tile .eq-bar i { display: block; height: 100%; background: var(--ok); }
+.sd-equip-tile .eq-bar.low i { background: var(--danger); }
+.sd-equip-tile .eq-cur { font-size: 11px; color: var(--ink-dimmer); width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-equip-tile .eq-delta { font-size: 11px; font-weight: 700; font-family: var(--mono); }
 /* 観測記録の詳細: 上部の大部分をモンスター画像にする「ヒーロー」表示。
-   sd-fs-body の padding をはみ出して端まで塗る(sd-sheet-head と同じ負マージンの手法)。 */
-.sd-bst-hero { position: relative; width: 100%; height: 190px; display: flex; align-items: center;
-  justify-content: center; margin: 0 -16px 12px; overflow: hidden;
-  background: radial-gradient(circle at 50% 38%, rgba(79,214,232,.16), transparent 68%), rgba(6,14,24,.28); }
-.sd-bst-hero.rare { background: radial-gradient(circle at 50% 38%, rgba(255,210,127,.2), transparent 68%), rgba(6,14,24,.28); }
-.sd-bst-hero img { max-height: 170px; }
+   sd-fs-body の padding をはみ出して端まで塗る(sd-sheet-head と同じ負マージンの手法)。
+   2026-11-10: 背後の海域背景画像(sd-fs-bg)を隠してしまう地色の塗り(rgba(6,14,24,.28))を
+   やめて透過させ、キャラクター自体もより大きく表示するようにした。 */
+.sd-bst-hero { position: relative; width: 100%; height: 42vh; min-height: 220px; max-height: 420px;
+  display: flex; align-items: center; justify-content: center; margin: 0 -16px 12px; overflow: hidden; }
+.sd-bst-hero img { max-height: 100%; max-width: 100%; }
 .sd-bst-lore { font-size: 11.5px; color: var(--ink-dim); line-height: 1.85; margin: 8px 0; }
 .sd-bst-lore.deep { color: var(--cyan); border-left: 2px solid var(--cyan-soft); padding-left: 8px; }
 .sd-spec-dots { display: inline-flex; gap: 3px; margin-left: 6px; }
@@ -1706,10 +2091,15 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 
 /* ── スキルツリー(円環) ── */
 /* カテゴリタブ(.sd-sk-cats/.sd-sk-cat)は今は遊び方(HelpOverlay)専用。スキルツリー
-   本体は下記の円環キャンバスに統合し、タブでの絞り込みは廃止した。 */
+   本体は下記の円環キャンバスに統合し、タブでの絞り込みは廃止した。
+   実バグ: .sd-fs-root.sd-fs-meta の中では .sd-fs-body の次(最後)の flex 項目になるため、
+   本文側の padding-bottom(タブバー分の余白)だけでは効かず、.sd-sk-cats 自身が
+   画面最下部(常時表示の下部タブバー .sd-hometabs、position:fixed、z-index 66)と
+   同じ位置に重なってしまい、タップしても下部タブバー側が受け取ってタブが切り替わら
+   なかった。.sd-sk-cats 自身にも同じ余白を確保して、タブバーの上に出す。 */
 .sd-sk-cats { position: relative; z-index: 1; flex-shrink: 0; display: flex; gap: 12px;
   flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
-  padding: 12px 16px; scroll-snap-type: x proximity; }
+  padding: 12px 16px calc(env(safe-area-inset-bottom,0px) + 14px + 84px); scroll-snap-type: x proximity; }
 .sd-sk-cat { flex-shrink: 0; scroll-snap-align: start; font-family: var(--mono); font-size: 11.5px; font-weight: 700; letter-spacing: .1em;
   padding: 10px 18px; min-height: 38px; border: 1px solid var(--line-2); border-radius: 10px;
   color: var(--ink); background: rgba(120,190,220,.08); cursor: pointer; }
@@ -1722,34 +2112,75 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-sktree-body { position: relative; overflow: hidden; padding: 0 !important; touch-action: none; }
 .sd-sktree-viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
 .sd-sktree-canvas { position: absolute; inset: 0; transform-origin: 50% 50%; will-change: transform; }
-.sd-sktree-hub { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px;
-  border-radius: 50%; border: 1px solid var(--line-2); background: radial-gradient(circle, rgba(79,214,232,.22), transparent 70%);
-  display: flex; align-items: center; justify-content: center; color: var(--cyan); pointer-events: none; }
-/* 前提→次のつながりは直線ではなく「放射状に伸びてから輪に沿って曲がる」折れ線
-   (エルボー型コネクタ)で描く。単純な放射状より基板図/配線図のような見た目になる。
-   SVGのviewBoxはワールド座標そのもの(px)なので、実ピクセルサイズが分からない
-   テスト環境でも崩れない。 */
-.sd-sktree-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+@keyframes sdSkHubPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(79,214,232,.35); } 50% { box-shadow: 0 0 22px 6px rgba(79,214,232,.28); } }
+.sd-sktree-hub { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px;
+  border-radius: 50%; border: 1px solid rgba(79,214,232,.5);
+  background: radial-gradient(circle, rgba(79,214,232,.3), rgba(79,214,232,.05) 60%, transparent 75%);
+  display: flex; align-items: center; justify-content: center; color: var(--cyan); pointer-events: none;
+  animation: sdSkHubPulse 3.2s ease-in-out infinite; }
+/* 前提→次のつながりを結ぶ線。ノード本体は calc(50% + Npx) という「キャンバス中心
+   からの素のCSSピクセル距離」で位置決めしている(SKILL_LAYOUT.pos の値そのまま)。
+   線(SVG)側がこの座標系と食い違うと、見た目には線だけが別の位置に描かれ、ノードと
+   繋がっていないように見える実バグになる(以前はviewBox+preserveAspectRatioで
+   svgR基準の正方形をinset:0の実ビューポート(正方形ではない)に収めて拡縮していたため、
+   ノードの素のpx座標とSVG側の拡縮後の座標がズレていた)。
+   修正: SVGにviewBoxを持たせず(1ユーザー単位=1CSSピクセル)、SVG自身をキャンバス中心
+   (left:50%, top:50%)に0サイズで置いてoverflow:visibleで描く。これでノードの
+   calc(50%+Npx)と完全に同じ座標系になる。 */
+.sd-sktree-lines { position: absolute; left: 50%; top: 50%; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .sd-sktree-link { fill: none; stroke: var(--line); stroke-width: 2; }
-.sd-sktree-link.owned { stroke: var(--cn, var(--cyan)); opacity: .6; stroke-width: 2.5; }
-.sd-sktree-link.buyable { stroke: var(--cn, var(--amber)); opacity: .45; }
+.sd-sktree-link.owned { stroke: var(--cn, var(--cyan)); opacity: .7; stroke-width: 3; }
+.sd-sktree-link.buyable { stroke: var(--cn, var(--amber)); opacity: .5; stroke-width: 2.5; }
+/* reqAllで複数の前提を持つスキルの、主たる前提以外への補助線(関連はあるが主系統では
+   ない、という扱い)。他の線と重なっても判別できるよう、細く・点線にして控えめにする。 */
+.sd-sktree-link.related { stroke-width: 1.3; stroke-dasharray: 2 4; opacity: .45; }
+.sd-sktree-link.related.owned { stroke-width: 1.8; opacity: .55; }
+.sd-sktree-link.related.buyable { stroke-width: 1.6; opacity: .4; }
+/* 選択中スキルの前提/依存先だけを上書きして光らせる線。カテゴリ色に関係なく、
+   常に白っぽく発光させて「今これが繋がっている」ことを最優先で分からせる。 */
+@keyframes sdSkLinkGlow { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
+.sd-sktree-link.highlight { stroke: #fff; stroke-width: 3.5; opacity: .9;
+  filter: drop-shadow(0 0 5px rgba(255,255,255,.85)); animation: sdSkLinkGlow 1.4s ease-in-out infinite; }
 .sd-sktree-catlabel { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 5px;
-  font-family: var(--mono); font-size: 10.5px; font-weight: 700; letter-spacing: .08em; white-space: nowrap;
-  padding: 5px 10px; border-radius: 999px; border: 1px solid currentColor; background: rgba(3,7,17,.72); pointer-events: none; opacity: .85; }
-/* スキル1個 = アイコンのみの円ノード。名前や数値はここには出さず、タップした時だけ
-   下の詳細パネルに表示する(「アイコンだけがずらっと円周上に並ぶ」という見た目の要望)。 */
-.sd-sktree-node { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px;
-  border-radius: 50%; border: 1.5px solid var(--cn, var(--line-2)); background: rgba(6,14,24,.82);
+  font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: .08em; white-space: nowrap;
+  padding: 5px 10px; border-radius: 999px; border: 1px solid currentColor; background: rgba(3,7,17,.78); pointer-events: none; }
+@keyframes sdSkBuyPulse { 0%, 100% { box-shadow: 0 0 0 1px var(--cn, var(--amber)), 0 0 8px color-mix(in srgb, var(--cn, var(--amber)) 50%, transparent); }
+  50% { box-shadow: 0 0 0 1px var(--cn, var(--amber)), 0 0 16px color-mix(in srgb, var(--cn, var(--amber)) 75%, transparent); } }
+/* スキル1個 = アイコンの円ノード+すぐ外側の名前ラベル。以前はアイコンのみで何の
+   スキルか一目で分からず「見づらい」という指摘があったため、常時ラベルを添えるように
+   改めた(詳細はタップした時に下のパネルに出す、という役割分担は維持)。 */
+.sd-sktree-node { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px;
+  border-radius: 50%; border: 1.5px solid var(--cn, var(--line-2)); background: rgba(6,14,24,.88);
   color: var(--cn, var(--ink-dim)); display: flex; align-items: center; justify-content: center;
-  cursor: pointer; transition: transform .12s ease; }
-.sd-sktree-node.owned { background: color-mix(in srgb, var(--cn, var(--ok)) 22%, rgba(6,14,24,.82)); color: var(--cn, var(--ok)); }
-.sd-sktree-node.buyable { box-shadow: 0 0 0 1px var(--cn, var(--amber)), 0 0 10px color-mix(in srgb, var(--cn, var(--amber)) 55%, transparent); }
-.sd-sktree-node.locked { opacity: .38; }
-.sd-sktree-node.sel { transform: scale(1.18); box-shadow: 0 0 0 2px var(--ink), 0 0 14px color-mix(in srgb, var(--cn, var(--cyan)) 70%, transparent); }
+  cursor: pointer; transition: transform .12s ease; z-index: 1; }
+.sd-sktree-node.owned { background: color-mix(in srgb, var(--cn, var(--ok)) 30%, rgba(6,14,24,.88));
+  color: var(--cn, var(--ok)); box-shadow: 0 0 10px color-mix(in srgb, var(--cn, var(--ok)) 45%, transparent); }
+.sd-sktree-node.buyable { animation: sdSkBuyPulse 1.8s ease-in-out infinite; }
+.sd-sktree-node.locked { opacity: .35; filter: grayscale(.4); }
+.sd-sktree-node.sel { transform: scale(1.2); z-index: 2;
+  box-shadow: 0 0 0 2px var(--ink), 0 0 16px color-mix(in srgb, var(--cn, var(--cyan)) 75%, transparent); }
+.sd-sktree-cost { position: absolute; right: -4px; bottom: -4px; min-width: 16px; height: 16px; padding: 0 3px;
+  border-radius: 999px; background: var(--hull); border: 1px solid var(--line-2); color: var(--ink-dimmer);
+  font-family: var(--mono); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.sd-sktree-cost.buyable { background: var(--cn, var(--amber)); border-color: var(--cn, var(--amber)); color: #04121a; }
+.sd-sktree-cost.prereq { min-width: 20px; border-color: var(--ink-dimmer); color: var(--ink-dim); }
+.sd-sktree-label { position: absolute; transform: translate(-50%, -50%); max-width: 78px;
+  font-family: var(--mono); font-size: 11px; line-height: 1.3; text-align: center; letter-spacing: .01em;
+  color: var(--cn, var(--ink-dim)); text-shadow: 0 0 6px rgba(3,7,17,.9), 0 0 3px rgba(3,7,17,.9);
+  pointer-events: none; }
+.sd-sktree-label.owned { font-weight: 700; color: var(--ink); }
+.sd-sktree-label.locked { opacity: .45; }
+/* カテゴリのクイックジャンプ(アイコンのみ、画面上部に横並び)。縦に積むと高さを
+   食いすぎるビューポートが多いため、ズーム操作(右下・縦)とは向きを変えてある。 */
+.sd-sktree-cats { position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
+  z-index: 2; display: flex; gap: 6px; }
+.sd-sktree-cats button { width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--cn, var(--line-2));
+  background: rgba(6,14,24,.82); color: var(--cn, var(--ink)); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; }
 .sd-sktree-zoom { position: absolute; right: 10px; bottom: 10px; z-index: 2; display: flex; flex-direction: column; gap: 6px; }
 .sd-sktree-zoom button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line-2);
   background: rgba(6,14,24,.82); color: var(--ink); font-size: 15px; line-height: 1; cursor: pointer; }
-.sd-sktree-hint { position: absolute; left: 10px; bottom: 10px; z-index: 2; font-family: var(--mono); font-size: 9.5px;
+.sd-sktree-hint { position: absolute; left: 10px; bottom: 10px; z-index: 2; font-family: var(--mono); font-size: 11.5px;
   color: var(--ink-dimmer); background: rgba(6,14,24,.6); border-radius: 8px; padding: 5px 8px; pointer-events: none; }
 
 /* 選択中スキルの詳細(下部シート)。以前は決定ボタンだけが画面右端に固定されていて
@@ -1761,9 +2192,15 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sk-detail-head { display: flex; align-items: center; gap: 10px; }
 .sk-detail-icon { flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; border: 1.5px solid var(--cn, var(--line-2));
   display: flex; align-items: center; justify-content: center; color: var(--cn, var(--ink)); }
-.sk-cat-chip { font-family: var(--mono); font-size: 9.5px; color: var(--cn, var(--ink-dim)); margin-top: 1px; }
+.sk-cat-chip { font-family: var(--mono); font-size: 11.5px; color: var(--cn, var(--ink-dim)); margin-top: 1px; }
 .sd-sktree-detail .sk-desc { font-size: 11px; color: var(--ink-dim); line-height: 1.65; margin-top: 8px; }
 .sd-sktree-detail .sk-desc.dim { color: var(--ink-dimmer); }
+/* 「前提: ○○」の○○部分。タップするとそのスキルへ画面が移動する、という操作性を
+   示すため下線付きのリンク風に見せる。 */
+.sk-prereq-btn { font-family: inherit; font-size: 11px; color: var(--cyan); background: none; border: none;
+  padding: 0; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sk-prereq-btn.owned { color: var(--ok); }
+.sk-prereq-btn:active { opacity: .7; }
 .sk-detail-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .sk-detail-actions .sk-cost { font-family: var(--mono); font-size: 11px; color: var(--amber); }
 .sk-detail-actions .sk-cost.owned { color: var(--ok); }
@@ -1788,9 +2225,17 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
    タブバーはflexの外(fixed)なので、本文側で同じ高さ分の下余白を確保しておかないと
    最後の要素がタブバーの下に隠れてしまう。 */
 .sd-fs-root.sd-fs-meta .sd-fs-body { padding-bottom: calc(env(safe-area-inset-bottom,0px) + 14px + 84px); }
+/* 遊び方(HelpOverlay)は本文の直後にカテゴリタブ(.sd-sk-cats)が続くので、タブバー分の
+   余白は(上の.sd-fs-bodyの既定ではなく).sd-sk-cats側で確保する。両方に84px分を積むと
+   本文とタブの間に不自然な空白ができるため、本文側は小さい余白に戻す。 */
+.sd-fs-root.sd-fs-meta .sd-fs-body-precats { padding-bottom: 12px; }
 .sd-fs-actions { flex-shrink: 0; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
   gap: 10px; padding: 8px 16px calc(env(safe-area-inset-bottom,0px) + 14px);
   background: linear-gradient(180deg, transparent, var(--abyss) 30%); }
+/* .sd-fs-meta画面(鍛冶等)で.sd-fs-actionsを「最終的に押す確定ボタン」の固定フッターとして
+   使う場合、その直後に重なる下部タブバー(.sd-hometabs、約84px)に隠れないよう、
+   .sd-fs-body と同じ分だけ下余白を確保する。 */
+.sd-fs-root.sd-fs-meta .sd-fs-actions { padding-bottom: calc(env(safe-area-inset-bottom,0px) + 14px + 84px); }
 /* 戻るは全画面のうち最も押される頻度が高いナビゲーションなので、通常サイズより
    一回り大きくして確実に押しやすくする(以前は sm サイズで右下の「習得する」より
    小さく、押しにくいという指摘があった)。 */
@@ -1798,15 +2243,19 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-fs-actions .fs-primary { grid-column: 3; justify-self: end; }
 .sd-sk-indent { margin-left: 16px; border-left: 1px dashed var(--line-2); }
 
-/* ── アイテムのロック鍵 ── */
-.sd-lock-btn { font-family: var(--mono); font-size: 9px; padding: 4px 8px; border: 1px solid var(--line-2);
+/* ── アイテムのロック鍵 ──
+   2026-11-12: 「ロックはダンジョンローグで定義したものに合わせてほしい。見た目も
+   アイコンをメインとして詳細が出るようにしてほしい」という要望を受け、姉妹作
+   (ダンジョンローグ)と同じ、アイコンのみ(文字ラベル無し)のボタンに変更した。
+   状態・詳細はaria-label/titleへ回し、見た目はアイコン1つの正方形ボタンに統一する。 */
+.sd-lock-btn { padding: 0; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--line-2);
   border-radius: 7px; background: transparent; color: var(--ink-dim); cursor: pointer;
-  display: inline-flex; align-items: center; gap: 4px; min-height: 30px; }
+  display: inline-flex; align-items: center; justify-content: center; }
 .sd-lock-btn.on { border-color: var(--amber); color: var(--amber); }
 .sd-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
 .sd-toggle .tl { font-size: 11px; color: var(--ink-dim); }
-.sd-toggle button { font-family: var(--mono); font-size: 10px; padding: 5px 12px; border-radius: 8px;
+.sd-toggle button { font-family: var(--mono); font-size: 12px; padding: 5px 12px; border-radius: 8px;
   border: 1px solid var(--line-2); background: transparent; color: var(--ink-dim); cursor: pointer; }
 .sd-toggle button.on { border-color: var(--cyan); color: var(--cyan); }
 
@@ -2066,7 +2515,7 @@ function itemMetaText(item) {
     ? `${CREW_TYPES[item.type].label}・${CREW_TYPES[item.type].role}・HP${item.maxHp}/攻${item.atk}`
     : item.kind === "gear"
       ? `${GEAR_TYPES[item.slot].label}・HP+${item.hp} 攻+${item.atk} 防+${item.def}`
-      : item.kind === "relic" ? item.desc
+      : item.kind === "relic" || item.kind === "material" ? item.desc
       : CONSUMABLES[item.itemId].desc;
 }
 function Cell({ item, onClick, on, actionLabel, hint, sub }) {
@@ -2090,8 +2539,68 @@ function Cell({ item, onClick, on, actionLabel, hint, sub }) {
   );
 }
 
+// 装備画面の「遺物」一覧用。2026-11-11、「遺物はアイコンだけにして、長押ししたら
+// 効果を見せるように」という要望を受けて新設。短押しは何もせず(遺物は装備画面からは
+// 着脱できない一回限りの力のため)、長押しだけで名前・効果をツールチップ表示する。
+function RelicIconTile({ relic, onLongPress }) {
+  const lp = useLongPress(() => onLongPress(relic));
+  return (
+    <button className="sd-forge-fuel-tile" aria-label={relic.name}
+      {...lp.props} onClick={(e) => e.preventDefault()}>
+      <Icon assetId={relic.asset} size={30} color={rarityOf(relic.rarity).color} />
+    </button>
+  );
+}
+
+// 回復・支援系の消耗品だけを対象に、全画面の収納を開かずその場で即使用できる
+// アイコン一覧を返す(2026-11-10、姉妹作レビューの「戦闘後にすぐ回復したい」対応)。
+// 攻撃(bomb)・防御(guard)は戦闘専用の効果のため対象外にする。
+const QUICK_USE_KINDS = ["heal", "healAll", "cd"];
+function quickUseItems(bag) {
+  return (bag || []).filter((it) => it.kind === "item" && QUICK_USE_KINDS.includes(CONSUMABLES[it.itemId]?.kind));
+}
+
+// 準備フェーズ・戦利品回収フェーズの下に出す、タップ即使用の小さいアイコン行。
+// 既存の収納一覧(Cell)より一段小さく、名前と効果を1行だけ添える。
+// 2026-11-11: 同じ消耗品を複数持っていると同名のボタンが並んで分かりにくかった
+// (「回復の表記」要望)ため、itemIdごとにまとめて「×N」バッジを重ねる形にした。
+function QuickUseRow({ bag, onUse }) {
+  const items = quickUseItems(bag);
+  if (items.length === 0) return null;
+  const stacks = [];
+  const seen = new Set();
+  for (const it of items) {
+    if (seen.has(it.itemId)) continue;
+    seen.add(it.itemId);
+    stacks.push(items.filter((x) => x.itemId === it.itemId));
+  }
+  return (
+    <div style={{ marginTop: 14, borderTop: "1px solid var(--line)", paddingTop: 12 }}>
+      <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--ink-dimmer)", letterSpacing: ".1em", marginBottom: 8 }}>
+        ▸ 回復・支援をすぐ使う
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+        {stacks.map((grp) => {
+          const it = grp[0];
+          const c = CONSUMABLES[it.itemId];
+          const r = rarityOf(it.rarity);
+          return (
+            <button key={it.itemId} className="sd-btn sm"
+              style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, minWidth: 68 }}
+              onClick={() => onUse(it)}>
+              <Icon assetId={it.asset} size={26} color={r.color} />
+              <span style={{ fontSize: 11, fontFamily: "var(--mono)" }}>{c.label}</span>
+              {grp.length > 1 && <span className="ff-badge" style={{ position: "absolute", right: -4, top: -4, bottom: "auto" }}>×{grp.length}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // 敵カード(モジュールレベル=浮遊数字が再アニメしない)
-function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, cinema }) {
+function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, cinema, compact }) {
   const known = scanned[e.bookId] || { w: [], r: [] };
   const shown = e.scanned || e.exposed > 0 ? { w: e.weak, r: e.resist } : known;
   const unknown = [...e.weak, ...e.resist].some((t) => !shown.w?.includes(t) && !shown.r?.includes(t));
@@ -2121,15 +2630,17 @@ function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, cinema }) {
   }, [pageCount]);
   const visibleTags = allTags.slice(tagPage * TAGS_PER_PAGE, tagPage * TAGS_PER_PAGE + TAGS_PER_PAGE);
   return (
-    <div className={`sd-enemy ${e.hp <= 0 ? "dead" : ""} ${e.anomaly ? "anom" : ""} ${e.boss ? "boss" : ""} ${cinema ? "cinema" : ""} ${aiming ? "aim" : ""} ${good ? "good" : ""} ${hitId === e.id ? "hit" : ""}`}
+    <div className={`sd-enemy ${compact ? "compact" : ""} ${e.hp <= 0 ? "dead" : ""} ${e.anomaly ? "anom" : ""} ${e.boss ? "boss" : ""} ${cinema ? "cinema" : ""} ${aiming ? "aim" : ""} ${good ? "good" : ""} ${hitId === e.id ? "hit" : ""}`}
       onClick={() => { if (aiming && e.hp > 0) onPick(e.id); }} role="button">
       {mine.map((f) => (
         <div key={f.key} className="sd-float" style={{ color: f.color, fontSize: f.size }}>{f.text}</div>
       ))}
       <div className="sd-eicon">
-        <Icon assetId={e.asset} size={e.boss ? 132 : 92} color={e.anomaly || e.boss ? "var(--amber)" : "var(--cyan)"} />
+        <Icon assetId={e.asset} size={e.boss ? 132 : compact ? 64 : 92} color={e.anomaly || e.boss ? "var(--amber)" : "var(--cyan)"} />
       </div>
-      <div className="sd-ename">{e.name}</div>
+      {/* 2026-11-11: 「戦闘画面で異物(異常個体)の名前は不要」という要望を受け、
+          異常個体だけ名前表示を省く(通常敵・ボスは引き続き表示)。 */}
+      {!e.anomaly && <div className="sd-ename">{e.name}</div>}
       <div className={`sd-bar ${e.boss ? "boss" : ""}`}><i style={{ width: `${(e.hp / e.maxHp) * 100}%` }} /></div>
       <div className="sd-hpnum">{e.hp} / {e.maxHp}{e.def > 0 ? ` · 装甲${e.def}` : ""}</div>
       <div className="sd-tags">
@@ -2222,7 +2733,7 @@ function CrewRow({ c, active, acted, pick, onPick, onInfo }) {
       <div className="sd-cr-mid">
         <div className="sd-cr-name">
           <span className="sd-cr-nm">{c.name}</span>
-          {c.buffAtk > 0 && <span style={{ fontFamily: "var(--mono)", fontSize: 8, color: "var(--ok)", flexShrink: 0 }}>攻+{Math.round(c.buffAtk * 100)}%</span>}
+          {c.buffAtk > 0 && <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--ok)", flexShrink: 0 }}>攻+{Math.round(c.buffAtk * 100)}%</span>}
         </div>
         <div className="sd-cr-stat">
           <span className="sd-wchip" style={{ borderColor: DMG_COLOR[t.dmg], color: DMG_COLOR[t.dmg] }}>{t.dmg}</span>
@@ -2241,17 +2752,28 @@ const AFF_W = 1.6, AFF_R = 0.5;
 const BAG_CAP_BASE = 12;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function layerNodes(depth, signalBonus = 0) {
+// 救難信号(新しいクルーの勧誘イベント)の基礎出現率。以前はスキル「救難感度I/II」を
+// 取るまで基礎確率が0%で、未投資のプレイヤーは1海域(9レイヤー)通しても理論上
+// 一度も救難信号に出会えなかった(的中率0%)。スキル未投資でもそこそこの頻度で
+// 新しいクルーに出会えるよう、スキルとは別にベースの下限を設ける。
+const SIGNAL_BASE_RATE = 0.08;
+// 道中イベント(中間ノード)の種類別weight。以前はここに「実は何も起きずただの戦闘」
+// という外れ枠(約23〜31%、signalBonusの値次第)があり、道中イベントに出会える割合が
+// 見た目より低かった。「イベントの割合を増やし、潜航ごとに違うビルドを試せるように
+// したい」という要望を受け、外れ枠を撤廃して中間ノードは必ず何らかのテーマイベントに
+// なるよう変更。遺物を得られる「残骸」(wreck)は特に比重を上げ、遺物に出会う機会自体を
+// 増やしている(wreck内部の遺物抽選率もsearchWreck側で20%→30%に引き上げ済み)。
+const MID_NODE_TABLE = [["wreck", 24], ["supply", 14], ["scrap", 14], ["shop", 12], ["gate", 12], ["mermaid", 12]];
+function pickMidNode() {
+  const total = MID_NODE_TABLE.reduce((a, [, w]) => a + w, 0);
+  let roll = Math.random() * total;
+  for (const [id, w] of MID_NODE_TABLE) { roll -= w; if (roll <= 0) return id; }
+  return MID_NODE_TABLE[MID_NODE_TABLE.length - 1][0];
+}
+function layerNodes(depth, signalSkillBonus = 0) {
   if (layerOf(depth) === 10) return ["boss"];
-  const roll = Math.random();
-  const mid = roll < 0.15 ? "wreck"
-    : roll < 0.27 ? "supply"
-    : roll < 0.39 ? "scrap"
-    : roll < 0.49 ? "shop"
-    : roll < 0.59 ? "gate"
-    : roll < 0.69 ? "mermaid"
-    : roll < (0.69 + signalBonus) ? "signal"
-    : "battle";
+  const signalBonus = SIGNAL_BASE_RATE + signalSkillBonus;
+  const mid = Math.random() < signalBonus ? "signal" : pickMidNode();
   return ["battle", mid, "battle"];
 }
 const NODE_LABEL = {
@@ -2261,36 +2783,43 @@ const NODE_LABEL = {
 
 /* ---------- 全滅・撤退時の持ち帰り候補(モジュールスコープ — 純粋関数なのでフック不要な
    場所からも呼べる) ----------
-   遺物は装備・消耗品と別枠(遺物枠 relicN と同じ上限)で持ち帰れる。以前は「回収枠」
-   (carryN、初期値1)を装備・消耗品と取り合う一本のプールしか無く、遺物枠を伸ばして
-   複数の遺物を運用していても、死亡・撤退のたびに回収枠を他の物に取られて遺物が
-   実質ほぼ継承できなかった(「遺物が継承できない」という報告の原因)。
-   遺物枠自体が relicFloor スキル(コスト10)でしか伸びない小さな上限(既定1 / 最大3)
-   なので、そのまま持ち帰り枠として使っても難易度への影響は小さい。 */
+   遺物は「帰還することで強化素材に変わる」専用の扱いになったため、持ち帰り候補
+   (allSalvage)には含めない。遺物の変換は帰還・全滅が確定する側(finalizeLost や
+   NewGameReviewOverlay の確定処理)で別途 relicMaterialValue を使って行う。 */
 function itemScore(it) {
   if (it.locked) return 1e9; // ロック品は最優先で持ち帰る
   const ri2 = rarityIdx(it.rarity);
   if (it.kind === "item") return 10 + ri2;
-  if (it.kind === "relic") return 500 + ri2 * 100;
   return ri2 * 100 + it.hp + it.atk * 2 + it.def * 3;
 }
-const allSalvage = (s) => [
+// starter:true(潜航開始時に無料で渡した救命キット等)は持ち帰り対象から除外する。
+// 除外しないと「スキルで開始時アイテムを増やし、1戦もせず即帰還する」を繰り返すだけで
+// 無限にアイテムを船へ溜め込める抜け道になってしまう(潜航中に使う分には引き続き自由)。
+//
+// 実バグ(一括ロスト)修正: 以前はここに existingStorage を含めておらず、帰還・全滅の
+// 確定処理が持ち帰り候補の結果でそのまま meta.carried を丸ごと上書きしていたため、
+// その潜航で一度も持ち出さなかった船内ストレージの中身(leftoverStorage)が、帰還の
+// たびに毎回まるごと消えていた。帰還・全滅の確定時は必ず既存ストレージ
+// (meta.carried)もここに含めて候補に加えること。
+// また、クルーが装備中の武器(c.weapon)も候補に含めていなかった(防具/増幅器の c.gear
+// しか見ていなかった)ため、武器を装備したまま帰還・全滅すると持ち帰り候補にすら
+// 出てこず失われていた。
+const allSalvage = (s, existingStorage = []) => [
+  ...existingStorage,
   ...s.crew.filter(Boolean).map((c) => c.gear).filter(Boolean),
-  ...(s.relics || []), ...s.bag,
-];
-// 遺物は relicN 件まで、それ以外(装備・消耗品)は carryN 件まで、それぞれ独立に持ち帰れる。
-function recommendCarry(s, carryN, relicN) {
+  ...s.crew.filter(Boolean).map((c) => c.weapon).filter(Boolean),
+  ...s.bag,
+].filter((it) => !it.starter);
+function recommendCarry(s, carryN) {
   const byScore = (a, b) => itemScore(b) - itemScore(a);
-  const all = allSalvage(s);
-  const relics = all.filter((it) => it.kind === "relic").sort(byScore).slice(0, relicN);
-  const others = all.filter((it) => it.kind !== "relic").sort(byScore).slice(0, carryN);
-  return [...relics, ...others].map((it) => it.id);
+  return allSalvage(s).sort(byScore).slice(0, carryN).map((it) => it.id);
 }
 // 船内ストレージ(帰還・全滅時に持ち帰る物を選ぶ画面)向け。種類を問わない共通プールとして
-// storageN 件まで、スコアの高い順に推奨する(recommendCarry と違い遺物とそれ以外を分けない)。
-function recommendStorage(s, storageN) {
+// storageN 件まで、スコアの高い順に推奨する。existingStorage(通常は meta.carried)を
+// 渡すと、その潜航で触れていない既存のストレージの中身も候補に含めて一緒に選べる。
+function recommendStorage(s, storageN, existingStorage = []) {
   const byScore = (a, b) => itemScore(b) - itemScore(a);
-  return allSalvage(s).sort(byScore).slice(0, storageN).map((it) => it.id);
+  return allSalvage(s, existingStorage).sort(byScore).slice(0, storageN).map((it) => it.id);
 }
 
 export default function StillDepths() {
@@ -2315,6 +2844,10 @@ export default function StillDepths() {
   };
   const metaRef = useRef(meta); metaRef.current = meta;
   const [skillTip, setSkillTip] = useState(null);
+  // クルーカードの「装備:」「武器:」行をタップした時に詳細シートを出す。
+  // 2026-11-08: 以前は装備名が素のテキストで並ぶだけで、タップしても何も起きなかった
+  // (「作業着などが文字で載っているだけで分かりにくい」という指摘)。
+  const [gearTip, setGearTip] = useState(null);
   const [overlay, setOverlay] = useState(null); // "bestiary" | "skills" | "settings" | null
   // 中断中の潜航データ(起動直後の中断復帰、または潜航中に「メイン」へ戻った場合)。
   // ここに値がある間、タイトル画面に「続きから再開」ボタンが出る。起動時は自動で
@@ -2326,6 +2859,10 @@ export default function StillDepths() {
   // 以前は確認を開いた瞬間に g を resumable へ差し替えていたため、キャンセルすると
   // 裏にあった潜航中の戦闘画面がそのまま見えてしまっていた。
   const [titleReturnReview, setTitleReturnReview] = useState(false);
+  // 中断中の潜航がある状態で「海域を選んで再挑戦」を押した時、帰還確認(上記)の確定後に
+  // 本来の行き先(zoneSelect)へ進ませるためのフラグ。"title"(既定・通常の帰還)か
+  // "zoneSelect" を持つ。
+  const [titleReturnGoal, setTitleReturnGoal] = useState("title");
   const [bagSort, setBagSort] = useState("type"); // 袋の並び順: "type"(種類順=レア度順) | "acq"(入手順)
   const [logOpen, setLogOpen] = useState(false); // 戦闘ログの全文ポップアップ
   // クルーカードの操作モード。null=閲覧のみ(ドラッグ&入れ替え無効)、"reorder"=並び順入れ替え、
@@ -2335,15 +2872,23 @@ export default function StillDepths() {
   const [interactionMode, setInteractionMode] = useState(null); // null | "reorder" | "gearSwap"
   const reorderMode = interactionMode === "reorder";
   const gearSwapMode = interactionMode === "gearSwap";
+  // 2026-11-10: 姉妹作レビュー取り込み。装備・収納オーバーレイが「クルーと装備」+
+  // 「装備/武器/遺物/消耗品」の全部を1列に積んだ長いスクロールになっていたため、
+  // 「装備」(クルーと今の装備)/「中身」(収納にある物)の2タブに分けた。
+  // 既定タブは開く度に下のeffectで決め直す(閉じても前回のタブを引き継がない)。
+  const [bagTab, setBagTab] = useState("equip"); // "equip" | "items"
   const [reorderFirst, setReorderFirst] = useState(null); // 並び替え/装備交換で最初に選んだクルーID
   // クルーカードのドラッグ&ドロップ(並び替えモード中は並び順の入れ替え、それ以外は装備の
   // 入れ替えに使う)。タップだけの操作(ドラッグ量がほぼ無い)は従来通りの並び替えモードの
   // タップ選択に委ねるため、ドロップ先が「自分自身」の場合は何もしない。
-  const [weaponSwapOpen, setWeaponSwapOpen] = useState(false); // 武器だけの入れ替えポップアップ
-  const [weaponSwapFirst, setWeaponSwapFirst] = useState(null); // タップ入れ替えで最初に選んだクルーID
   const [dragCrewId, setDragCrewId] = useState(null);
   const [dragOverCrewId, setDragOverCrewId] = useState(null);
   const [dragPos, setDragPos] = useState(null);
+  // pointerdown直後にすぐ setDragCrewId 等で見た目(opacity等)を変えると、WKWebView上では
+  // 「タッチ中にDOMが変化した」とみなされ、その後のタップ(click)が発火しなくなることがある
+  // (=ドラッグは動くがタップが効かない、という2026-11-09の報告の原因)。実際に一定距離
+  // 動くまでは state を一切更新せず、ここ(ref)だけで「どのカードを押したか」を覚えておく。
+  const dragStartRef = useRef(null);
   const logRef = useRef(null);
   const fieldRef = useRef(null);
 
@@ -2358,6 +2903,23 @@ export default function StillDepths() {
   useEffect(() => {
     if (fieldRef.current) fieldRef.current.scrollTop = 0;
   }, [g.phase]);
+
+  // 装備・収納を開くたび、既定タブを「装備」に戻す。深海戦航は(姉妹作と違い)
+  // どの場面でもクルーの装備確認・入れ替えが主目的で開かれることが多いため、
+  // これまで常時表示していた「クルーと装備」をそのまま既定表示として保つ。
+  // 「中身」タブは、消耗品・予備装備・遺物だけを見たい時にもう1タップで切り替える
+  // 追加の導線として新設した(既存の開き方・体験は変えない)。
+  useEffect(() => {
+    if (g.bagOpen) setBagTab("equip");
+  }, [g.bagOpen]);
+
+  // 2026-11-11: 「装備交換が使いづらい。画面外行ったら非活性にリセットして」という指摘
+  // への対応。装備交換・並び替えモードをONにしたまま装備・収納を閉じると、次に開いた時も
+  // ONのまま残り(「入れ替える相手をもう1人選んでください」等が開いた瞬間に出て)驚きがあった。
+  // 画面を閉じた(bagOpenがfalseになった)時点でモードを必ず解除する。
+  useEffect(() => {
+    if (!g.bagOpen) { setInteractionMode(null); setReorderFirst(null); }
+  }, [g.bagOpen]);
 
   // 海域ごとに BGM を切り替える(母船=zone1)。ボスと交戦中はボス専用BGMに差し替え、
   // ボスがいなくなれば(撃破・撤退問わず)通常の海域BGMへ自動的に戻る。
@@ -2382,6 +2944,10 @@ export default function StillDepths() {
   const prevDepthRef = useRef(g.depth);
   const [depthBurst, setDepthBurst] = useState(false);
   const [depthNotice, setDepthNotice] = useState(null); // { from, to } in meters、約1秒だけ表示
+  // 2026-11-12: 「ステージの切れ目は新しいステージに切り替わったことがわかるようなカットを
+  // 入れて」という要望を受け、深度ゲージの小さい通知(depthNotice、毎回出る)とは別に、
+  // 海域そのものが変わった瞬間だけ専用の全画面カット(zoneCut)を挟むようにした。
+  const [zoneCut, setZoneCut] = useState(null); // { zi, name, en, depth } | null
   useEffect(() => {
     const prev = prevDepthRef.current;
     prevDepthRef.current = g.depth;
@@ -2391,7 +2957,15 @@ export default function StillDepths() {
       const t = setTimeout(() => setDepthBurst(false), 4800);
       setDepthNotice({ from: depthMeters(prev), to: depthMeters(g.depth) });
       const t2 = setTimeout(() => setDepthNotice(null), 2000);
-      return () => { clearTimeout(t); clearTimeout(t2); };
+      const timers = [t, t2];
+      if (zoneOf(prev) !== zoneOf(g.depth)) {
+        // 新しい音声アセットの追加はスコープ外のため、既存のbubbleBurstのみ流す
+        // (視覚的なカットだけを新設する)。
+        const zi = zoneOf(g.depth);
+        setZoneCut({ zi, name: ZONES[zi].name, en: ZONES[zi].en, depth: ZONES[zi].depth });
+        timers.push(setTimeout(() => setZoneCut(null), 2800));
+      }
+      return () => timers.forEach(clearTimeout);
     }
   }, [g.depth]);
 
@@ -2417,8 +2991,26 @@ export default function StillDepths() {
         // 固まって見えるのを防ぐ)。
         const stuckAfterVictory = saved.phase === "battle" && Array.isArray(saved.enemies)
           && saved.enemies.length > 0 && saved.enemies.every((e) => e.hp <= 0);
+        // enemyPhase() は「敵が1体攻撃するたびに setG → sleep」を繰り返したあと、最後に
+        // 全滅判定を見て phase を reviveOffer/lost へ進める。この途中(クルー全員が力尽きた
+        // 直後だが、まだ phase が battle のまま)でタスキルされると、ライブ進行では絶対に
+        // 起きないはずの「クルー全員 down:true なのに phase は battle」という不整合セーブが
+        // 残る。これをそのまま再開させると、本来は死亡/復活確認で止まるべき局面を素通りして
+        // 戦闘を続けられてしまい、回復アイテムを使えば死亡を回避できる実害がある
+        // (姉妹作で報告された「復活オファー中にアプリを閉じるとHP0のまま再開される」の
+        // 深海戦航版に相当)。stuckAfterVictory と同じ方針で、再開を待たずその場で
+        // ライブ進行と同じ判定を行い、正しい行き先(復活オファー対象ならそちら、対象外なら
+        // finalizeLost)へ振り直す。
+        const stuckAfterWipe = !stuckAfterVictory && saved.phase !== "reviveOffer" && saved.phase !== "lost"
+          && Array.isArray(cleaned.crew) && cleaned.crew.length > 0 && cleaned.crew.every((c) => !c || c.down);
         if (stuckAfterVictory) {
           victory(saved.enemies, cleaned);
+        } else if (stuckAfterWipe) {
+          if (rewardAdUsesLeft(m, "revive") > 0 && !cleaned.reviveUsed && !m.reviveUsedThisRun) {
+            setG({ ...cleaned, phase: "reviveOffer" });
+          } else {
+            finalizeLost(cleaned);
+          }
         } else {
           // 以前はここで即座に潜航画面へ切り替えて確認プロンプトを重ねていたが、
           // 「毎回メイン画面から始めたい」という要望により、起動直後は必ずタイトルに
@@ -2464,6 +3056,20 @@ export default function StillDepths() {
     return v;
   };
   const crewDef = (c) => (c.gear ? c.gear.def : 0) + (c.weapon ? c.weapon.def : 0);
+  // クルー一覧(装備/収納画面)の小さな数値表記。「HP 47 / 40 + 7  ATK 5  DEF 5」のように、
+  // 現在HP / 基礎maxHp(装備等のボーナス分は「+n」で別掲)・最終ATK・最終DEFをまとめて見せる。
+  const crewStatLine = (c, s) => {
+    // 幅の狭いカード(装備・収納画面の2列カード等)では折り返しが起きうるため、各グループ
+    // 内部(「HP」とその値、「/」とその前後、「ATK」「DEF」とその値)は改行禁止のnbspで
+    // つなぎ、グループ同士の間の空白(半角スペース2つ)だけを改行可能にする。以前は全て
+    // 普通の空白だったため、"DEF 0" のようにラベルと値の間で折り返され見にくかった
+    // (実バグ)。
+    const nb = " ";
+    const base = c.baseMaxHp ?? c.maxHp;
+    const bonus = c.maxHp - base;
+    const hpPart = `HP${nb}${c.hp}${nb}/${nb}${base}${bonus > 0 ? `${nb}+${nb}${bonus}` : ""}`;
+    return `${hpPart}  ATK${nb}${crewAtk(c, s)}  DEF${nb}${crewDef(c)}`;
+  };
   const skillCd = (s, base) => hasRelic(s, "echoDrive") ? Math.max(1, base - 1) : base;
 
   const pushLog = (s, text, hi = false) => ({ ...s, logs: [...(s.logs || []).slice(-60), { text, hi, k: uid() }] });
@@ -2477,13 +3083,20 @@ export default function StillDepths() {
   // インタースティシャルの表示依頼(頻度判定はネイティブ側)。結果は待たない。
   const showInterstitial = (context) => native("interstitial", { action: "show", context });
   // リワード広告を要求。結果は window.__onRewardAdResult__(context, result) で届く。
+  // 連打ガード: ボタンの disabled は React state(g.rewardAdPending)の再描画を待つため、
+  // 同一ティック内の連続クリック(ダブルタップ)では間に合わないことがある。gRef.current
+  // (直近の確定状態)を同期的に読んで弾くことで、既に広告を要求中なら二重発火させない
+  // (ネイティブ側で2件の依頼が重なり、先の依頼の結果が取り違えられる事故を防ぐ)。
   const requestRewardAd = (context) => {
+    if (gRef.current.rewardAdPending) return;
     if (!window.webkit?.messageHandlers?.rewardAd) {
       // ネイティブ不在(ブラウザ確認時): 失敗として扱う
       setG((s) => ({ ...s, rewardAdPending: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: "unavailable" }));
       return;
     }
-    setG((s) => ({ ...s, rewardAdPending: context, rewardAdFailedAt: null, rewardAdFailReason: null }));
+    const sb = { ...gRef.current, rewardAdPending: context, rewardAdPendingSince: Date.now(), rewardAdFailedAt: null, rewardAdFailReason: null };
+    setG(sb);
+    gRef.current = sb;
     native("rewardAd", { action: "show", context });
   };
 
@@ -2501,14 +3114,17 @@ export default function StillDepths() {
     return () => clearInterval(id);
   }, [!g.floats || g.floats.length === 0]);
 
-  /* ---- リワード広告の結果を受け取る(ネイティブ → JS) ---- */
+  /* ---- リワード広告の結果を受け取る(ネイティブ → JS) ----
+     result は "rewarded" | "dismissed" | "nofill" | "nonetwork" | "unavailable" | "timeout"
+     (旧 boolean も許容)。dismissed 以外は全てロード不能系で、理由をそのまま
+     rewardAdFailReason に持たせ、rewardAdFailNote 側で文言を出し分ける。 */
   useEffect(() => {
     window.__onRewardAdResult__ = (context, result) => {
       const r = result === true ? "rewarded" : (result || "unavailable");
       native("progress", { event: "reward_ad_result", context, result: r });
       if (r !== "rewarded") {
         setG((s) => (s.rewardAdPending === context
-          ? { ...s, rewardAdPending: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: result === "dismissed" ? "dismissed" : "load" }
+          ? { ...s, rewardAdPending: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: r }
           : s));
         return;
       }
@@ -2519,7 +3135,12 @@ export default function StillDepths() {
       setG((s) => {
         if (s.rewardAdPending !== context) return s;
         applied = true;
-        if (context === "revive") {
+        // コンテキストの一致だけでなく、まだ結果を適用して意味のある画面にいるかも
+        // 確認する。これが無いと、広告の読み込み中に死亡を確定(あきらめる)した後で
+        // 結果が遅れて届いた時、死亡画面(phase:"lost")を無料復活(phase:"battle")で
+        // 上書きできてしまう(死亡確定→広告視聴、という組み合わせ技になる)。
+        // 広告自体は視聴済みなので回数は消費するが(applied=trueのまま)、効果は適用しない。
+        if (context === "revive" && s.phase === "reviveOffer") {
           const crew = s.crew.map((c) => c ? {
             ...c, down: false, burning: 0, poisoned: 0,
             hp: c.down ? Math.round(c.maxHp * 0.6) : Math.min(c.maxHp, Math.round(c.maxHp * 0.8)),
@@ -2527,7 +3148,7 @@ export default function StillDepths() {
           return pushLog({ ...s, phase: "battle", busy: false, rewardAdPending: null, reviveUsed: true,
             crew, turnIdx: firstActive(crew, -1) }, "観測機を再起動。隊が息を吹き返した!", true);
         }
-        if (context === "double") {
+        if (context === "double" && s.phase === "spoils") {
           const extra = rollDrops(s.enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s);
           return pushLog({ ...s, rewardAdPending: null, doubleClaimed: true, drops: [...s.drops, ...extra] },
             "広告視聴で、追加の物資が浮上した。", true);
@@ -2547,21 +3168,46 @@ export default function StillDepths() {
     return () => { delete window.__onRewardAdResult__; delete window.__onInterstitialClosed__; };
   }, []);
 
+  // リワード広告の読み込み待ち(rewardAdPending)の見張り番。ネイティブ側から
+  // 結果コールバックが永遠に届かなかった場合(読み込み失敗が黙って握りつぶされた、
+  // バックグラウンド復帰時に広告オブジェクトが差し替わって通知が飛ばなくなった、等)
+  // でも、ボタンが「読み込み中…」のまま永久に押せなくなるのを防ぐための安全弁。
+  // 一定時間たっても解決しなければ、失敗扱いにして解除する(広告自体の結果は
+  // 遅れて届いても g.rewardAdPending がもう一致しないため無視される=安全)。
+  useEffect(() => {
+    if (!g.rewardAdPending) return;
+    const since = g.rewardAdPendingSince || Date.now();
+    const elapsed = Date.now() - since;
+    const REWARD_AD_TIMEOUT = 40000;
+    const id = setTimeout(() => {
+      setG((s) => (s.rewardAdPending && s.rewardAdPendingSince === since
+        ? { ...s, rewardAdPending: null, rewardAdPendingSince: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: "timeout" }
+        : s));
+    }, Math.max(1000, REWARD_AD_TIMEOUT - elapsed));
+    return () => clearTimeout(id);
+  }, [g.rewardAdPending, g.rewardAdPendingSince]);
+
+  // 在庫不足(nofill)はユーザー側の環境が原因ではないため、他と文言を分ける
+  // (通信エラー・広告ブロック案内を出しても的外れになってしまう)。
   const rewardAdFailNote = (style) => {
     const s = g;
     if (!s.rewardAdFailedAt || s.rewardAdPending != null) return null;
-    const loadfail = s.rewardAdFailReason !== "dismissed";
+    const text = s.rewardAdFailReason === "dismissed"
+      ? "広告の視聴が途中で中断されました。もう一度お試しください。"
+      : s.rewardAdFailReason === "nofill"
+      ? "ただいま表示できる広告がありません。少し時間をおいてお試しください。"
+      : s.rewardAdFailReason === "nonetwork"
+      ? "通信状態をご確認のうえ、もう一度お試しください。"
+      : "広告を読み込めませんでした。広告ブロック・コンテンツブロッカー・VPN が有効な場合は解除のうえ、アプリを再起動してお試しください。";
     return (
       <div className="sd-note" style={{ color: "var(--ink-dim)", borderColor: "var(--line-2)", ...style }}>
-        {loadfail
-          ? "広告を読み込めませんでした。通信環境をご確認ください。広告ブロック・コンテンツブロッカー・VPN が有効な場合は解除のうえ、アプリを再起動してお試しください。"
-          : "広告の視聴が途中で中断されました。もう一度お試しください。"}
+        {text}
       </div>
     );
   };
 
   /* ---------- 潜航の開始 ---------- */
-  function startDive(chosenCrew, fromZone = null) {
+  function startDive(chosenCrew, fromZone = null, carryPickIds = null) {
     clearGameState();
     const start = fromZone != null ? fromZone * 10 + 1 : (Math.min(meta.checkpoint, 10) - 1) * 10 + 1;
     // 持ち越し品は、海域を選んでの再挑戦(fromZone 指定あり)でも通常の潜航と同じく適用する。
@@ -2573,24 +3219,58 @@ export default function StillDepths() {
     // 選ばれた分だけをこの潜航へ積み込み、選ばれなかった残りはストレージに置いたままにする
     // (以前は毎回ストレージを丸ごと空にして全部持ち出していたため、ストレージを大きくする
     // 意味が無かった)。
-    const storagePool = meta.carried || [];
-    const pickedIds = new Set(recommendCarry({ crew: [], relics: storagePool.filter((x) => x.kind === "relic"), bag: storagePool.filter((x) => x.kind !== "relic") }, carryN, relicN));
-    const picked = storagePool.filter((x) => pickedIds.has(x.id));
-    const leftoverStorage = storagePool.filter((x) => !pickedIds.has(x.id));
+    // 遺物は潜航開始時にストレージから持ち出せない(以前は「お気に入りの遺物を毎回同じ
+    // ものを積んで出航」が最適解になり、遺物込みの編成が固定化していた)。遺物は潜航中に
+    // 見つけた物だけをその場で relicN 件まで装着でき、持ち帰った遺物は鍛冶の素材になる。
+    const storagePool = (meta.carried || []).filter((x) => x.kind !== "relic");
+    // プレイヤーが出航編成画面で明示的に選んだ物があればそれを使う。無指定(未指定/null)
+    // の場合のみ、従来通りスコアの高い順の自動選抜にフォールバックする。
+    const pickedIds = new Set(carryPickIds
+      || recommendCarry({ crew: [], bag: storagePool }, carryN));
+    // 枠(carryN)を超えて選ばれていても、ここで必ずクランプする(防御的: 選択UI側の
+    // 制御を信用しすぎず、万一ズレても超過して持ち出せないようにする)。
+    const requested = storagePool.filter((x) => pickedIds.has(x.id));
+    const picked = requested.slice(0, carryN);
+    const pickedSet = new Set(picked.map((x) => x.id));
+    // leftoverStorage は storagePool(遺物を除いた抜き出し候補)基準ではなく、必ず
+    // meta.carried 全体から積み込んだ分だけを除く形で作る。storagePool 基準にすると、
+    // そこから意図的に除外した遺物がストレージから丸ごと消えてしまう(実バグになる)。
+    const leftoverStorage = (meta.carried || []).filter((x) => !pickedSet.has(x.id));
     const carriedGear = picked.filter((x) => x.kind === "gear").map((x) => ({ ...x, id: uid() }));
-    const carriedRelics = picked.filter((x) => x.kind === "relic").map((x) => ({ ...x, id: uid() }));
     const carriedItems = picked.filter((x) => x.kind === "item").map((x) => ({ ...x, id: uid() }));
+    // 遺物は潜航開始時には一切持ち出さない(上記の方針により storagePool/picked に
+    // 遺物は含まれない)。
     const crew = chosenCrew.map((c) => {
       const nc = { ...c, id: uid(), cd: 0, buffAtk: 0, guard: 0, down: false };
       nc.baseMaxHp = nc.maxHp;
       return nc;
     });
     const struct = skillStructural(meta.skills);
+    // 潜航開始時に無料で渡す救命キット・冷却剤は「この潜航限定」の安全網であって、
+    // 持ち帰れる戦利品ではない(starter:true)。allSalvage() で除外するため、ロックしても
+    // 意味が無い自動ロックは適用しない(保護設定(回復品自動ロック)が効いているように
+    // 見えてしまうのを避ける)。
     const startBag = [makeConsumable("medkit"), ...struct.start.map((id) => makeConsumable(id))]
-      .map((it) => matchesAutoLock(it) ? { ...it, locked: true } : it);
+      .map((it) => ({ ...it, starter: true }));
+    // 開始深度が海域1より先(チェックポイント継続/海域再選択)の場合、遺物が一切無い
+    // 状態でいきなり深い海域の敵に挑むことになり、難易度曲線が合わなくなる(遺物は
+    // ストレージから持ち出せず、深度1から積み上げる前提でバランスされているため)。
+    // 海域インデックス(到達済みの海域数)分だけ、遺物枠(relicN)の上限までその場で新規に
+    // ランダム抽選して持たせる(ストレージ経由ではないので「毎回違う遺物で」の方針どおり、
+    // 出発するたびに組み合わせが変わる)。
+    const startZone = zoneOf(start);
+    const startRelics = [];
+    if (startZone > 0) {
+      const n = Math.min(relicN, startZone);
+      for (let i = 0; i < n; i++) {
+        const r = makeRelic(startRelics, { luck: 1, depth: start });
+        if (!r) break;
+        startRelics.push(r);
+      }
+    }
     let base = {
       screen: "dive", depth: start, node: 0, nodes: layerNodes(start, skillEffectTotal(meta.skills, "signalRate")), phase: "battle",
-      crew, relics: carriedRelics, bag: startBag, enemies: [],
+      crew, relics: startRelics, bag: startBag, enemies: [],
       turnIdx: 0, aiming: null, pendingSkill: false, busy: false,
       logs: [], floats: [], drops: [], hitId: null, guardTurns: 0,
       confirm: null, full: false, bagOpen: false, eventDone: false, recruit: null,
@@ -2615,7 +3295,7 @@ export default function StillDepths() {
       return m2;
     });
     native("progress", { event: "dive_start", depth: start });
-    setG(enterNode(base));
+    setG(enterNode(base, true));
   }
 
   // 海域図鑑コンプ報酬(残響片+5)。未受領かつコンプ済みなら 5、それ以外 0。
@@ -2678,20 +3358,22 @@ export default function StillDepths() {
     return { subject: specimenSubjectName(bookId), stage: next, unlocked: next >= SPECIMEN_UNLOCK && cur < SPECIMEN_UNLOCK };
   }
 
-  function enterNode(s0) {
+  function enterNode(s0, isDiveStart = false) {
     const kind = s0.nodes[s0.node];
-    let s = { ...s0, aiming: null, pendingSkill: false, drops: [], eventDone: false, recruit: null, confirm: null };
+    let s = { ...s0, aiming: null, pendingSkill: false, drops: [], eventDone: false, recruit: null, relicChoice: null, confirm: null };
     // 潮汐硝子: 階層開始時に回復
     if (hasRelic(s, "tideGlass")) {
       s.crew = s.crew.map((c) => !c || c.down ? c : { ...c, hp: Math.min(c.maxHp, c.hp + Math.round(c.maxHp * 0.08)) });
     }
     if (kind === "battle" || kind === "boss") {
-      // 深度が切り替わった直後(そのレイヤーの最初の戦闘)は、装備を整理する間もなく
-      // 戦闘に入ってしまい、装備を調整する場が無いという問題があった。実際の戦闘
-      // フェーズへ入る前に必ず一度「準備」フェーズを挟み、装備・収納を自由に開けるように
-      // した上で、プレイヤーが任意のタイミングで戦闘を開始できるようにする(2戦目以降・
-      // イベント直後の戦闘は、直前のノードで既に整理の機会があるため対象外)。
-      if (s0.node === 0) return { ...s, phase: "prep" };
+      // 「準備」フェーズ(phase:"prep")は、装備・収納を自由に開けてからプレイヤーが
+      // 任意のタイミングで戦闘を開始できるようにする仕組み。2026-11-09: 通常戦闘にも
+      // 毎回挟んでいたが「反応を検知みたいな装備確認はボス前だけでいい」という要望を
+      // 受け、ボス戦の直前(kind === "boss")だけに限定した(通常戦闘はいきなり始まる)。
+      // 2026-11-10: 潜航開始直後(isDiveStart)だけは例外とし、通常戦闘でも準備フェーズを
+      // 挟む。出航編成はランダム抽選かつ持ち出し品も鍛冶・倉庫から積んだ直後のため、
+      // 最初の1戦だけは装備を整える機会を用意したいという要望を受けた。
+      if (kind === "boss" || isDiveStart) return { ...s, phase: "prep" };
       return startBattlePhase(s, kind);
     }
     s.phase = kind;
@@ -2704,8 +3386,9 @@ export default function StillDepths() {
     let s = { ...s0, phase: "battle" };
     s.enemies = kind === "boss" ? [makeBoss(s.depth)] : encounterFor(s.depth);
     registerSeen(s.enemies, s.depth);
-    // 残響レンズ: 開幕で全弱点を看破
-    if (hasRelic(s, "sonarLens")) s.enemies = s.enemies.map((e) => ({ ...e, scanned: true }));
+    // 残響レンズ: 開幕で全弱点を看破(veiled中の個体の擬態も見抜く。表示上は弱点が
+    // 見えているのに実際は耐性扱いのまま、という矛盾を避けるため veiled も同時に解く)。
+    if (hasRelic(s, "sonarLens")) s.enemies = s.enemies.map((e) => ({ ...e, scanned: true, veiled: false }));
     // 与圧電池 / 予圧起動: 戦闘開始時に全スキルCD解除
     if (hasRelic(s, "pressureCell") || skillHas(meta?.skills, "primeSkill")) s.crew = s.crew.map((c) => c ? { ...c, cd: 0 } : c);
     // 始動時の呼吸: 戦闘開始時にHP回復
@@ -2761,14 +3444,19 @@ export default function StillDepths() {
     let aff = 1, tag = null;
     const weakBonus = (hasRelic(s, "coilHeart") ? 0.25 : 0)
       + skillEffectTotal(meta?.skills, "weakMult");
-    if (enemy.weak.includes(dmgType)) { aff = AFF_W + weakBonus; tag = "weak"; }
+    // 擬態中(veiled)は見破るまで本当の弱点・耐性を一切寄せ付けない。すべての属性を
+    // 耐性扱いにする(走査で見破った瞬間にveiledが外れ、以後は通常の弱点/耐性判定に戻る)。
+    if (enemy.veiled) { aff = AFF_R; tag = "res"; }
+    else if (enemy.weak.includes(dmgType)) { aff = AFF_W + weakBonus; tag = "weak"; }
     else if (enemy.resist.includes(dmgType)) { aff = AFF_R; tag = "res"; }
     if (enemy.exposed > 0) aff *= 1.25;
     const elemPct = skillEffectTotal(meta?.skills, "elemDmg", (e) => e.element === dmgType);
     const allPct = skillEffectTotal(meta?.skills, "allDmgPct");
     const dmg = Math.max(1, Math.round(atk * mult * aff * (1 + elemPct + allPct) * rnd(0.92, 1.08)) - enemy.def);
     enemy.hp = Math.max(0, enemy.hp - dmg);
-    if (tag && enemy.bookId && !enemy.anomaly) {
+    // 擬態中の "res" は見せかけで、本当の弱点/耐性ではないので観測記録(図鑑)には残さない
+    // (見破った後に正しい弱点/耐性が記録され直す)。
+    if (tag && enemy.bookId && !enemy.anomaly && !enemy.veiled) {
       const rec = scannedRec[enemy.bookId] || (scannedRec[enemy.bookId] = { w: [], r: [] });
       const list = tag === "weak" ? rec.w : rec.r;
       if (!list.includes(dmgType)) list.push(dmgType);
@@ -2882,8 +3570,14 @@ export default function StillDepths() {
           break;
         }
         case "scanner": {
-          for (const e of enemies) if (e.hp > 0) { e.scanned = true; e.exposed = 3; }
+          let unveiled = false;
+          for (const e of enemies) if (e.hp > 0) {
+            if (e.veiled) { e.veiled = false; unveiled = true; }
+            e.scanned = true; e.exposed = 3;
+          }
           s = pushLog(s, `${c.name}の全域走査。敵の弱点が露わになった。`, true);
+          // 擬態(veiled)を見破った瞬間だけの専用ログ。「気づき」の手応えを言葉で返す。
+          if (unveiled) s = pushLog(s, "……擬態が剥がれていく。これが、本当の姿。", true);
           break;
         }
         case "diver": {
@@ -3058,6 +3752,15 @@ export default function StillDepths() {
       }
       if (e.exposed > 0) e.exposed -= 1;
       if (e.paralyzeImmune > 0) e.paralyzeImmune -= 1;
+      // 擬態中(veiled)は毎ターン自己再生する。見破らない限り削り切るだけでは倒せない
+      // ようにする演出(見破った瞬間にveiledが外れ、この再生も止まる)。
+      if (e.hp > 0 && e.veiled) {
+        const regen = Math.round(e.maxHp * 0.04);
+        if (regen > 0) {
+          e.hp = Math.min(e.maxHp, e.hp + regen);
+          s = { ...s, floats: [...s.floats, { key: uid(), target: e.id, text: `再生+${regen}`, color: "var(--ink-dimmer)", size: 14, t: Date.now() }] };
+        }
+      }
     }
     crew = crew.map((c) => {
       if (!c) return c;
@@ -3101,14 +3804,22 @@ export default function StillDepths() {
   // 全滅を確定して浮上画面へ(復活を使わなかった / 断った場合)
   function finalizeLost(s0) {
     const s = s0 || gRef.current;
+    // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
+    // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。
+    const relicGain = (s.relics || []).reduce((sum, r) => sum + relicMaterialValue(r), 0);
     setMeta((prev) => {
-      const m2 = { ...prev, deaths: prev.deaths + 1, bestDepth: Math.max(prev.bestDepth, s.depth) };
+      const m2 = {
+        ...prev, deaths: prev.deaths + 1, bestDepth: Math.max(prev.bestDepth, s.depth),
+        forgeMaterial: (prev.forgeMaterial || 0) + relicGain,
+      };
       saveMeta(m2);
       return m2;
     });
     native("progress", { event: "party_wipe", depth: s.depth });
     const dead = { ...s, enemies: s.enemies, crew: s.crew, busy: false };
-    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN) });
+    // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も
+    // 必ず含める(含めないと、死亡確定のたびに既存ストレージが丸ごと消える一括ロストになる)。
+    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) });
     showInterstitial("wipe");
   }
 
@@ -3187,7 +3898,11 @@ export default function StillDepths() {
       // 継承枠(carrySlots)はレアアイテム(異層コア)からのみ、最大HPはスキルツリー
       // からのみ増える形に統一し、代わりに初回撃破の残響片(スキルツリー通貨)を
       // 大きく増額して報酬としての達成感を確保する。
-      const firstClear = zone >= (meta?.checkpoint || 1);
+      // 海域10(最終)は、その先の海域が無いため checkpoint がそれ以上進まず「zone >=
+      // checkpoint」が再挑戦でも常に真になってしまう(実バグ: 最終ボスの報酬だけ何度でも
+      // 満額もらえてしまっていた)。最終海域だけは meta.clears(周回クリア回数)で
+      // 初回判定する。
+      const firstClear = zone >= 10 ? (meta?.clears || 0) === 0 : zone >= (meta?.checkpoint || 1);
       if (zone >= 10) {
         const keep = [
           ...s.crew.filter(Boolean).flatMap((c) => [c.gear, c.weapon]).filter(Boolean),
@@ -3270,6 +3985,12 @@ export default function StillDepths() {
         n = refreshHp(n);
         return pushLog(n, `遺物「${item.name}」を確保した。`, true);
       }
+      // 2026-11-11: 遺物枠が埋まっている時、ここまでログを一切出さずに収納へ回していたため、
+      // タップしても何も起きたように見えず「獲得できない」ように感じられていた。
+      // (ボス撃破直後は遺物枠がよく埋まっているため、特に気づかれやすい実害だった。)
+      if (n.bag.length >= bagCap) return { ...s, full: true };
+      n.bag = [...n.bag, item];
+      return pushLog(n, `遺物枠が埋まっているため、「${item.name}」は収納へ回した。装備画面で枠が空けば装着できる。`, true);
     }
     if (n.bag.length >= bagCap) return { ...s, full: true };
     n.bag = [...n.bag, item];
@@ -3282,12 +4003,87 @@ export default function StillDepths() {
     const crew = s.crew.map((c) => {
       if (!c) return c;
       const mx = crewMaxHp(c, s);
-      const diff = mx - c.maxHp;
-      return { ...c, maxHp: mx, hp: c.down ? c.hp : clamp(c.hp + diff, 0, mx) };
+      if (c.down) return { ...c, maxHp: mx };
+      // 装備の着脱でクルーの最大HPが変わった時、「今の負傷量」(maxHp − hp、常に0以上)を
+      // 固定値として保ったまま、新しいmaxHpに合わせてhpをスライドさせる(装備を変えた
+      // 瞬間に受けているダメージの絶対量そのものは変わらない、という考え方)。
+      // 以前は差分(新maxHp−旧maxHp)をそのままhpに加算して0〜mxへクランプしていたが、
+      // HPが低い時に外す(負の差分がクランプで0に丸められ、本来より少ない分しか
+      // 引かれない)→付け直す(正の差分がまるごと加算される)という往復で帳尻が合わなく
+      // なり、実質無限に回復できてしまっていた(例: 5/130→外す→0/30→付け直す→100/130)。
+      // 負傷量を固定する方式なら、着脱を何度繰り返しても必ず元のhpに戻る
+      // (tests/equip-hp.test.jsx の「装備した分だけ上がる/往復してもドリフトしない」を
+      // そのまま満たす)。負傷量が新しいmaxHpを上回る場合だけは、外した装備が支えて
+      // いた分の耐久を失ったとみなし、戦闘不能(down)にする(0に丸めて誤魔化さない)。
+      const wounds = Math.max(0, c.maxHp - c.hp);
+      if (wounds >= mx) return { ...c, maxHp: mx, hp: 0, down: true };
+      return { ...c, maxHp: mx, hp: mx - wounds };
     });
     return { ...s, crew };
   }
-  const take = (item) => setG((s) => takePure(s, item));
+  // 瀕死のクルーの装備を変更して、その場で戦闘不能(down)にしてしまうことを事前に防ぐ。
+  // refreshHp と同じ「負傷量固定」の式で、変更後のmaxHpのもとで負傷量が上回るかを調べる
+  // (安全網であるrefreshHpのdown化自体は残しつつ、ここでは装備変更そのものを拒否して
+  // 驚きのある状態変化を避ける)。既に戦闘不能(down)のクルーは対象外(装備を外しても
+  // 状態が変わらないため、変更自体を禁止する理由が無い)。
+  function wouldKnockOut(c, s, field, newItem) {
+    if (!c || c.down) return false;
+    const mx = crewMaxHp({ ...c, [field]: newItem }, s);
+    const wounds = Math.max(0, c.maxHp - c.hp);
+    return wounds >= mx;
+  }
+  // 装備/武器を外して収納へ戻す。装備詳細シートの「外す」ボタンから呼ぶための共通関数
+  // (連打で二重に解除されないよう、必ず functional updater の中で「まだ本人について
+  // いるか」を再確認してから呼ぶこと)。
+  // 注意: setG(updater) はこの関数を即座には実行しない(Reactが後でまとめて呼ぶ)ため、
+  // 呼び出し側は setG の直後にここでの結果を同期的に読んで分岐してはいけない
+  // (exploit-audit skill のパターンa-2と同種の罠)。「外せたらシートを閉じる」の判定は
+  // 呼び出し側で現在の g から事前に(非認可的に)見積もり、実際の状態変更はこの関数の
+  // 内側の再チェックに委ねること。
+  function unequipGear(s, crewId, field, label) {
+    const tgt = s.crew.find((x) => x && x.id === crewId);
+    if (!tgt || !tgt[field]) return s;
+    if (s.bag.length >= bagCap) return pushLog(s, "収納がいっぱいです。装備を外せません。「装備」から不要な物を破棄してください。");
+    if (wouldKnockOut(tgt, s, field, null)) return pushLog(s, `${tgt.name}はHPが足りないため、${label}を外せません。`);
+    const removed = tgt[field];
+    let n = { ...s, crew: s.crew.map((x) => x && x.id === crewId ? { ...x, [field]: null } : x), bag: [...s.bag, removed] };
+    return refreshHp(n);
+  }
+  // 装備を指定したクルー・枠へ装着する(gear→誰に装着するか/クルーの空欄→どれを装着するか
+  // の両方向から共通で呼ぶ)。連打等で状態が変わっていないか、呼ばれた時点のsから
+  // 再確認してから適用する。
+  function equipGearTo(s, gearId, crewId, field) {
+    if (!s.bag.some((x) => x.id === gearId)) return s;
+    const gear = s.bag.find((x) => x.id === gearId);
+    const tgt = s.crew.find((x) => x && x.id === crewId);
+    if (!gear || !tgt) return s;
+    if (wouldKnockOut(tgt, s, field, gear)) return pushLog(s, `${tgt.name}はHPが足りないため、装着できません。`);
+    const old = tgt[field];
+    const bagAfterRemove = s.bag.filter((x) => x.id !== gear.id);
+    // unequipGear(line 4040相当)と同じ仕様: 外れた方(old)を収納へ戻せない(満杯)なら、
+    // 入れ替え自体を拒否する。通常は new を既に収納から1点減らしているため満杯になり得ないが、
+    // bagCapが潜航中に変動する(relic/skillの失効等)将来の変更に備えた安全網として揃える。
+    if (old && bagAfterRemove.length >= bagCap) {
+      return pushLog(s, `収納がいっぱいです。${old.name}を収納へ戻せないため、入れ替えられません。「装備」から不要な物を破棄してください。`);
+    }
+    let n = {
+      ...s, equipPick: null, gearTargetPick: null,
+      bag: bagAfterRemove.concat(old ? [old] : []),
+      crew: s.crew.map((x) => x && x.id === crewId ? { ...x, [field]: gear } : x),
+    };
+    return pushLog(refreshHp(n), `${tgt.name}が${gear.name}を装着した。`);
+  }
+  // 2026-11-11: 「装備を手に入れたら装着できる画面に遷移してほしい」という要望を受け、
+  // gear(武器・装備)を個別にタップして実際に収納へ収められた時だけ、そのまま
+  // 「誰に装着する?」ピッカー(equipPick)を開くようにした。収納が満杯で収納できなかった
+  // 時は開かない(n.bagに実際に入ったかで判定)。「すべて回収」(takeAllPure)はこの
+  // take() 経由ではなく直接 takePure を複数回呼ぶ作りなので、ここの影響を受けず従来通り
+  // 一括回収だけで終わる(1点ずつ連続でピッカーが開いて煩わしくなるのを避けるため)。
+  const take = (item) => setG((s) => {
+    const n = takePure(s, item);
+    if (item.kind === "gear" && n.bag.some((x) => x.id === item.id)) return { ...n, equipPick: item.id };
+    return n;
+  });
   function takeAllPure(s) {
     let n = { ...s, full: false };
     const ordered = [...n.drops].sort((a, b) => (a.kind === "item" ? 1 : 0) - (b.kind === "item" ? 1 : 0));
@@ -3302,13 +4098,27 @@ export default function StillDepths() {
 
   const proceed = withAdvanceLock(() => {
     setG((s) => {
-      if (s.drops.length > 0) return { ...s, confirm: "drops", full: false };
+      if (s.drops.length > 0) {
+        // 設定でOFFにしている場合は確認を挟まず、そのまま置いていく。
+        if (meta?.confirmLeaveDrops === false) {
+          return nextNode({ ...s, drops: [], confirm: null, full: false, eventDone: true });
+        }
+        return { ...s, confirm: "drops", full: false };
+      }
       if ((s.phase === "wreck" || s.phase === "supply") && !s.eventDone) return { ...s, confirm: "event" };
       if (s.phase === "signal" && s.recruit && !s.eventDone) return { ...s, confirm: "signal" };
+      // 2026-11-12: 遺物の3択を選ばずに進もうとした時も、信号・戦利品と同じく一度確認を挟む
+      // (選ばなかった3点はいずれも失われるため)。
+      if (s.phase === "wreck" && s.relicChoice) {
+        if (meta?.confirmLeaveDrops === false) {
+          return nextNode({ ...s, relicChoice: null, confirm: null, full: false });
+        }
+        return { ...s, confirm: "relic" };
+      }
       return nextNode({ ...s, confirm: null, full: false });
     });
   });
-  const leaveNow = withAdvanceLock(() => setG((s) => nextNode({ ...s, drops: [], confirm: null, full: false, eventDone: true })));
+  const leaveNow = withAdvanceLock(() => setG((s) => nextNode({ ...s, drops: [], relicChoice: null, confirm: null, full: false, eventDone: true })));
 
   /* ---- アイテムのロック(旧・保護設定を統合) ----
      以前は「個別ロック」と「保護設定(レア以上/回復品を自動で保護)」が別系統で、
@@ -3331,11 +4141,17 @@ export default function StillDepths() {
   }));
   const DiscardRow = ({ it }) => (
     <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
-      <button className={`sd-lock-btn ${it.locked ? "on" : ""}`} onClick={() => toggleLock(it.id)}>
-        {it.locked ? <Lock size={10} /> : <Unlock size={10} />}{it.locked ? "解除" : "ロック"}
-      </button>
+      {/* starter(潜航開始時の無料支給品)は帰還・全滅どちらでも持ち帰れないので、
+          「持ち帰り対象にする」ロックボタン自体に意味が無い。紛らわしいので出さない。 */}
+      {!it.starter && (
+        <button className={`sd-lock-btn ${it.locked ? "on" : ""}`}
+          aria-label={it.locked ? "ロックを解除" : "ロックする"}
+          onClick={() => toggleLock(it.id)}>
+          {it.locked ? <Lock size={14} /> : <Unlock size={14} />}
+        </button>
+      )}
       <button className="sd-btn sm" disabled={it.locked}
-        style={{ flex: 1, fontSize: 9.5, color: it.locked ? "var(--ink-dimmer)" : "var(--danger)",
+        style={{ flex: 1, fontSize: 11.5, color: it.locked ? "var(--ink-dimmer)" : "var(--danger)",
           borderColor: it.locked ? "var(--line)" : "rgba(255,123,107,.4)", opacity: it.locked ? .5 : 1 }}
         onClick={() => {
           if (isHighRarity(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: it.id } })); return; }
@@ -3345,6 +4161,44 @@ export default function StillDepths() {
       </button>
     </div>
   );
+  // 2026-11-10: 姉妹作レビュー取り込み。同じ種類の消耗品を複数持っている時、1点ずつ
+  // 別カードで並べると縦に長くなりすぎて見にくいため、種類ごとに1枚へまとめて
+  // 「名前 ×N」で表示する。ロックは個体ごとの it.locked を束ねて扱う:
+  // 1体でも未ロックならロックボタンは「ロックする(束ねて全部ロック)」、
+  // 全部ロック済みなら「解除(束ねて全部解除)」。破棄・使用は未ロックの個体から1点だけ処理する
+  // (個別ロック自体は既存の持ち帰り優先度・破棄禁止の仕組みをそのまま使う)。
+  const toggleLockGroup = (ids, lockAll) => setG((s) => ({
+    ...s,
+    bag: (s.bag || []).map((x) => ids.includes(x.id) ? { ...x, locked: lockAll } : x),
+  }));
+  const DiscardRowGroup = ({ items: grp }) => {
+    const unlocked = grp.filter((x) => !x.locked);
+    const allLocked = unlocked.length === 0;
+    const anyStarter = grp.every((x) => x.starter);
+    return (
+      <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+        {!anyStarter && (
+          <button className={`sd-lock-btn ${allLocked ? "on" : ""}`}
+            aria-label={allLocked ? "ロックを解除" : "ロックする"}
+            title={!allLocked && unlocked.length < grp.length ? `${grp.length - unlocked.length}個ロック中` : undefined}
+            onClick={() => toggleLockGroup(grp.map((x) => x.id), allLocked ? false : true)}>
+            {allLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
+        )}
+        <button className="sd-btn sm" disabled={allLocked}
+          style={{ flex: 1, fontSize: 11.5, color: allLocked ? "var(--ink-dimmer)" : "var(--danger)",
+            borderColor: allLocked ? "var(--line)" : "rgba(255,123,107,.4)", opacity: allLocked ? .5 : 1 }}
+          onClick={() => {
+            const target = unlocked[0];
+            if (!target) return;
+            if (isHighRarity(target)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: target.id } })); return; }
+            setG((s) => ({ ...s, bag: s.bag.filter((x) => x.id !== target.id) }));
+          }}>
+          {allLocked ? "ロック中" : grp.length > 1 ? "破棄(1点)" : "破棄"}
+        </button>
+      </div>
+    );
+  };
 
   // 装備の比較ヒント
   function gearHint(item, s = g) {
@@ -3369,8 +4223,7 @@ export default function StillDepths() {
     if (gear.def) parts.push({ label: "防", value: gear.def });
     return parts;
   }
-  // 今の装備(oldGear)から候補(newGear)に替えた時の増減(装着プレビュー用)。
-  // 各項目を個別に見て、増える(緑)/減る(赤)を項目ごとに色分けできるようにする。
+  // newGearを装着した場合の、現在装備(oldGear)からのステータス変化分。0の項目は含めない。
   function gearDeltaParts(newGear, oldGear) {
     const dHp = (newGear?.hp || 0) - (oldGear?.hp || 0);
     const dAtk = (newGear?.atk || 0) - (oldGear?.atk || 0);
@@ -3403,7 +4256,10 @@ export default function StillDepths() {
     // 回復キットは対象をプレイヤーに選ばせる(戦闘中/外どちらも)。
     // 対象選択オーバーレイを出すため一旦収納は閉じる(戦闘外なら選択後に再度開く)。
     if (c.kind === "heal") {
-      const sh = { ...s0, bagOpen: false, healPick: item };
+      // 2026-11-11: 「回復したら鞄に戻ってしまう」という指摘を受け、対象選択後に戻す先を
+      // 「常に収納画面」から「元々収納画面を開いていた時だけ」に変更した(クイック使用行
+      // (QuickUseRow)経由で収納を開かずに使った時は、収納を開かずそのまま元の画面に戻る)。
+      const sh = { ...s0, bagOpen: false, healPick: item, healPickFromBag: s0.bagOpen };
       setG(sh);
       gRef.current = sh; // 同一ティック内の連続呼び出しに備え、ref も即座に最新化する
       return;
@@ -3509,22 +4365,61 @@ export default function StillDepths() {
       await sleep(520);
       await afterAction();
     } else {
-      // 戦闘外は対象選択オーバーレイを閉じたあと、収納画面に戻しておく
-      const sb = { ...s, bagOpen: true };
+      // 戦闘外は対象選択オーバーレイを閉じたあと、元々収納画面を開いていた時だけ
+      // 収納画面に戻す(クイック使用行から開いた時はbagOpenを立てず、元の画面のまま)。
+      const sb = { ...s, bagOpen: !!s0.healPickFromBag, healPickFromBag: false };
       setG(sb);
       gRef.current = sb;
     }
   }
 
   /* ---------- 地点イベント ---------- */
+  // 2026-11-12: 「遺物は選択制にして」という要望を受け、救難信号(3人の候補から1人だけ
+  // 迎え入れる)と同じ形で、遺物も3点の候補から1点だけ選んで持ち帰る形にした。
+  // owned(既に持っている/候補に出した遺物)を順に除外しながら呼ぶことで、3点とも
+  // 重複しないようにする。選べる遺物の残りが3点未満(終盤でほぼ集め切った等)の時は、
+  // 出せるだけ出す。
+  function rollRelicChoices(s) {
+    const picks = [];
+    for (let i = 0; i < 3; i++) {
+      const r = makeRelic([...(s.relics || []), ...picks], { luck: 1, depth: s.depth });
+      if (!r) break;
+      picks.push(r);
+    }
+    return picks;
+  }
   function searchWreck() {
     setG((s) => {
       if (s.eventDone) return s; // 連打で二重に調査イベントが走っても、ドロップが上書きされないようにする
       const roll = Math.random();
-      const item = roll < 0.20
-        ? (makeRelic(s.relics || [], { luck: 1, depth: s.depth }) || makeGear(s.depth, { luck: 1.2 }))
-        : roll < 0.72 ? makeGear(s.depth, { luck: 1.2 }) : makeConsumable();
+      // 2026-11-08: 「潜航ごとに違うビルドを試せるように」という要望を受け、遺物抽選率を
+      // 20%→30%に引き上げた(あわせてlayerNodes側でwreckイベント自体の出現比重も上げている)。
+      if (roll < 0.30) {
+        const choices = rollRelicChoices(s);
+        if (choices.length > 0) {
+          return pushLog({ ...s, relicChoice: choices, drops: [], eventDone: true }, "残骸を調査した。遺物の反応を複数捕捉した。", true);
+        }
+        // 選べる遺物が無い(ほぼ集め切った等)場合は装備にフォールバックする
+        return pushLog({ ...s, drops: [makeGear(s.depth, { luck: 1.2 })], eventDone: true }, "残骸を調査した。", true);
+      }
+      const item = roll < 0.75 ? makeGear(s.depth, { luck: 1.2 }) : makeConsumable();
       return pushLog({ ...s, drops: [item], eventDone: true }, "残骸を調査した。", true);
+    });
+  }
+  // 3択の遺物候補から1点だけ選んで確保する。残り2点は失われる(救難信号と同じ仕様)。
+  function pickRelicChoice(r) {
+    setG((s) => {
+      if (!s.relicChoice || !s.relicChoice.some((x) => x.id === r.id)) return s;
+      if ((s.relics || []).length < relicN) {
+        let n = { ...s, relicChoice: null, relics: [...(s.relics || []), r] };
+        n = refreshHp(n);
+        return pushLog(n, `遺物「${r.name}」を確保した。`, true);
+      }
+      if (s.bag.length >= bagCap) {
+        return pushLog({ ...s, relicChoice: null }, "収納がいっぱいで、選んだ遺物を持ち帰れなかった。");
+      }
+      return pushLog({ ...s, relicChoice: null, bag: [...s.bag, r] },
+        `遺物枠が埋まっているため、「${r.name}」は収納へ回した。装備画面で枠が空けば装着できる。`, true);
     });
   }
   function resupply() {
@@ -3589,10 +4484,12 @@ export default function StillDepths() {
     });
   }
   // 人魚との出会い: 隊全体に一定ターンの祝福(攻撃力アップ)を付与。mermaidBond/mermaidBond2 で強化
+  // 2026-11-11: 「人魚の祝福が長すぎるのでは」という指摘を受け、基礎の持続ターンを
+  // 10→6に短縮した(スキルによる上乗せ幅はそのまま)。
   function receiveBlessing() {
     const boost = skillEffectTotal(meta?.skills, "blessingBoost");
     const atkBonus = 0.25 + boost;
-    const turns = 10 + Math.round(boost * 40);
+    const turns = 6 + Math.round(boost * 40);
     setG((s) => {
       if (s.eventDone) return s;
       const crew = s.crew.map((c) => c ? { ...c, buffAtk: (c.buffAtk || 0) + atkBonus, buffT: Math.max(c.buffT || 0, turns) } : c);
@@ -3608,7 +4505,7 @@ export default function StillDepths() {
       const t = pick(types);
       if (!picked.includes(t) || picked.length >= types.length) picked.push(t);
     }
-    return picked.map((t) => makeCrew(depth, { type: t, crewLevels: meta?.crewLevels }));
+    return picked.map((t) => makeCrew(depth, { type: t }));
   }
   function recruit(c) {
     setG((s) => {
@@ -3660,19 +4557,6 @@ export default function StillDepths() {
   // 2人のクルー間で武器(c.weapon)だけを入れ替える(片方が未装備でも成立=受け渡しになる)。
   // 収納画面のクルーカードはスクロール領域の中にありドラッグがスクロールと競合するため、
   // 武器専用のポップアップ(スクロールしない小さな一覧)から、タップまたはドラッグで使う。
-  function swapCrewWeapons(idA, idB) {
-    setG((s) => {
-      const a = s.crew.find((c) => c && c.id === idA);
-      const b = s.crew.find((c) => c && c.id === idB);
-      if (!a || !b || idA === idB || s.phase === "battle") return s;
-      const crew = s.crew.map((c) => {
-        if (c && c.id === idA) return { ...c, weapon: b.weapon };
-        if (c && c.id === idB) return { ...c, weapon: a.weapon };
-        return c;
-      });
-      return refreshHp(pushLog({ ...s, crew }, `${a.name}と${b.name}の武器を入れ替えた。`));
-    });
-  }
   // 2人のクルー間で装備一式(装備・武器の両枠)を入れ替える(片方が未装備でも成立=受け渡しになる)。
   // クルーカードのドラッグ&ドロップから使う。戦闘中は(装備の着脱自体が禁止のため)呼ばない。
   function swapCrewGear(idA, idB) {
@@ -3680,6 +4564,15 @@ export default function StillDepths() {
       const a = s.crew.find((c) => c && c.id === idA);
       const b = s.crew.find((c) => c && c.id === idB);
       if (!a || !b || idA === idB) return s;
+      // どちらかが入れ替えで戦闘不能になってしまう場合は拒否する(装備・武器の両枠を
+      // 同時に入れ替えるため、wouldKnockOut とは別に両枠分をまとめて判定する)。
+      const knockOut = (c, gear, weapon) => {
+        if (!c || c.down) return false;
+        const mx = crewMaxHp({ ...c, gear, weapon }, s);
+        return Math.max(0, c.maxHp - c.hp) >= mx;
+      };
+      if (knockOut(a, b.gear, b.weapon)) return pushLog(s, `${a.name}はHPが足りないため、装備を入れ替えられません。`);
+      if (knockOut(b, a.gear, a.weapon)) return pushLog(s, `${b.name}はHPが足りないため、装備を入れ替えられません。`);
       const crew = s.crew.map((c) => {
         if (c && c.id === idA) return { ...c, gear: b.gear, weapon: b.weapon };
         if (c && c.id === idB) return { ...c, gear: a.gear, weapon: a.weapon };
@@ -3690,8 +4583,6 @@ export default function StillDepths() {
   }
 
   /* ---------- 全滅と持ち帰り ---------- */
-  // 遺物は relicN 件、それ以外(装備・消耗品)は carryN 件まで、独立した枠として選べる
-  // (以前は一本の carryN プールを取り合っており、遺物が実質ほぼ持ち帰れなかった)。
   function togglePick(item) {
     setG((s) => {
       if (s.pick.includes(item.id)) return { ...s, pick: s.pick.filter((x) => x !== item.id) };
@@ -3702,13 +4593,18 @@ export default function StillDepths() {
   }
   async function surfaceAndRedive() {
     const s = gRef.current;
-    const carried = allSalvage(s).filter((x) => s.pick.includes(x.id));
+    // 持ち帰り候補は、その潜航で触れていない既存の船内ストレージ(meta.carried)も必ず
+    // 含めた上で絞り込む(finalizeLost の pick 計算と同じ母集団に揃える)。
+    const carried = allSalvage(s, meta.carried || []).filter((x) => s.pick.includes(x.id));
     setMeta((prev) => {
       const m2 = { ...prev, carried };
       saveMeta(m2);
       return m2;
     });
-    setG({ screen: "select" });
+    // 浮上した直後は(以前は直接出航編成画面へ進んでいたが)まずメインメニューへ戻し、
+    // 鍛冶・スキル等で準備を整え直す余地を挟めるようにする。
+    clearGameState();
+    setG({ screen: "title" });
   }
 
   // スキル長押しフック — 全条件分岐より前に配置(Reactのルール)
@@ -3730,19 +4626,45 @@ export default function StillDepths() {
       return m2;
     });
   };
-  // 名簿(type)を、船のストレージに持ち帰ったアーティファクト(遺物・meta.carried の
-  // kind:"relic")を重ねて消費することで永久強化する。レア度が高いアーティファクトほど
-  // レベルの伸びが大きい(☆1個につき+1)。武器・防具は強化には使えない(戦闘装備のまま)。
-  // 消費したアーティファクトは、その分もう次の潜航には持ち込めなくなる。
-  const reinforceCrew = (rosterKey, artifactId) => {
+  // 鍛冶: 船のストレージに持ち帰った装備(武器/防具)を、強化素材(遺物が帰還時に変換
+  // された数値、meta.forgeMaterial)または回復キット等の消耗品(isForgeFuel参照)を
+  // まとめて消費することで永久強化する。2026-11-09: 以前は「素材を1つ選ぶ→装備を
+  // タップ」を1回ごとに繰り返す必要があったが、「装備を先に選んだ上で、複数の素材を
+  // まとめて適用できるように」という要望を受け、fuelIds(複数選択)をまとめて1回で
+  // 適用できるようにした。unit→レベルの変換自体は simulateForge に委ねる(プレビュー
+  // 表示と必ず同じ計算を使うため)。
+  // fuelIds には通常の持ち越しアイテムIDに加えて、強化素材(数値プール)を表す
+  // FORGE_MATERIAL_ID を1個だけ含められる(選ぶと「その時点の手持ち全部」を一括投入する)。
+  const forgeGear = (gearId, fuelIds) => {
     setMeta((prev) => {
-      const artifact = (prev.carried || []).find((x) => x.id === artifactId && x.kind === "relic");
-      // まだ持ち越し一覧にある(連打などで二重消費していない)かをここで再確認する
-      if (!artifact) return prev;
-      const gain = rarityIdx(artifact.rarity) + 1;
-      const crewLevels = { ...(prev.crewLevels || {}) };
-      crewLevels[rosterKey] = Math.min(CREW_LEVEL_MAX, (crewLevels[rosterKey] || 0) + gain);
-      const m2 = { ...prev, crewLevels, carried: (prev.carried || []).filter((x) => x.id !== artifactId) };
+      const carried = prev.carried || [];
+      const gear = carried.find((x) => x.id === gearId && x.kind === "gear");
+      if (!gear) return prev;
+      if ((gear.forgeLv || 0) >= FORGE_LV_MAX) return prev;
+      const materialAvail = prev.forgeMaterial || 0;
+      // 連打やタイミングのズレで「選んだ時点では持っていたが、今はもう無い」素材が
+      // 混ざっていても、ここで実体を再確認して黙って除外する(ガードと適用を同じ
+      // updater内で行う=二重消費・存在しない素材の消費を防ぐ)。
+      const plan = [];
+      for (const fid of fuelIds) {
+        if (fid === FORGE_MATERIAL_ID) {
+          if (materialAvail > 0 && !plan.some((p) => p.kind === "material")) {
+            plan.push({ id: fid, unit: materialAvail, kind: "material" });
+          }
+        } else {
+          const fuel = carried.find((x) => x.id === fid && isForgeFuel(x));
+          if (fuel) plan.push({ id: fid, unit: rarityIdx(fuel.rarity) + 1, kind: "fuel" });
+        }
+      }
+      if (plan.length === 0) return prev;
+      const result = simulateForge(gear.forgeLv || 0, gear.forgeProgress || 0, plan.map((p) => p.unit));
+      if (result.consumedCount === 0) return prev;
+      const used = plan.slice(0, result.consumedCount);
+      const usedFuelIds = used.filter((p) => p.kind === "fuel").map((p) => p.id);
+      const consumedMaterial = used.some((p) => p.kind === "material") ? materialAvail : 0;
+      const forged = { ...applyForgeLv(gear, result.lv), forgeProgress: result.progress };
+      const nextCarried = carried.filter((x) => !usedFuelIds.includes(x.id)).map((x) => x.id === gearId ? forged : x);
+      const m2 = { ...prev, forgeMaterial: materialAvail - consumedMaterial, carried: nextCarried };
       saveMeta(m2);
       return m2;
     });
@@ -3779,8 +4701,8 @@ export default function StillDepths() {
       <button className={`sd-hometab ${!overlay ? "on" : ""}`} onClick={() => { setOverlay(null); onHome?.(); }}>
         <Compass size={17} /><span>メイン</span>
       </button>
-      <button className={`sd-hometab ${overlay === "reinforce" ? "on" : ""}`} onClick={() => setOverlay("reinforce")}>
-        <Zap size={17} /><span>強化</span>
+      <button className={`sd-hometab ${overlay === "forge" ? "on" : ""}`} onClick={() => setOverlay("forge")}>
+        <Hammer size={17} /><span>鍛冶</span>
       </button>
       <button className={`sd-hometab ${overlay === "storage" ? "on" : ""}`} onClick={() => setOverlay("storage")}>
         <Package size={17} /><span>倉庫</span>
@@ -3808,7 +4730,7 @@ export default function StillDepths() {
         {overlay === "skills" && <SkillTreeOverlay meta={meta} onBuy={buySkill} tabBar={tabBar} />}
         {overlay === "settings" && <SettingsOverlay meta={meta} setMeta={setMeta} tabBar={tabBar} />}
         {overlay === "help" && <HelpOverlay tabBar={tabBar} />}
-        {overlay === "reinforce" && <ReinforceOverlay meta={meta} onReinforce={reinforceCrew} tabBar={tabBar} />}
+        {overlay === "forge" && <ForgeOverlay meta={meta} onForge={forgeGear} tabBar={tabBar} />}
         {overlay === "storage" && <StorageOverlay meta={meta} storageN={storageN} onDiscard={discardFromStorage} tabBar={tabBar} />}
       </>
     );
@@ -3824,8 +4746,6 @@ export default function StillDepths() {
 
   /* ---------- タイトル ---------- */
   if (g.screen === "title") {
-    const collected = (meta.roster || []).length;
-    const totalKinds = Object.keys(CREW_TYPES).length;
     const unlockedZones = Math.min(meta.checkpoint - 1, 9);
     return (
       <div className="sd-root">
@@ -3833,7 +4753,9 @@ export default function StillDepths() {
         <Backdrop depth={1} />
         <div className="sd-scan" /><div className="sd-vig" />
         <div className="sd-title">
-          <div className="sd-en">深海ダンジョン</div>
+          {/* 2026-11-10: 画像ロゴ(src/assets/bg/logo.webp)に旧ゲーム名が焼き込まれたまま
+              だったため、通常の文字ロゴ(h1)に戻した。 */}
+          <h1>深海戦航</h1>
           <div className="sd-lead">
             隊を組んで深く潜る。深度10000メートル、海の底は星に通じている。<br />
             隊が沈んでも、記録された仲間と回収した遺物だけが次の潜航へ残る。
@@ -3854,24 +4776,27 @@ export default function StillDepths() {
                 続きから再開
               </button>
               <button className="sd-btn sm"
-                onClick={() => setTitleReturnReview(true)}>
+                onClick={() => { setTitleReturnGoal("title"); setTitleReturnReview(true); }}>
                 帰還する(持ち物を船内ストレージへ持ち帰ります)
               </button>
               {/* タイトルからの帰還確認。g(表示中の画面)には一切触れないので、
                   キャンセルすれば何も起きずタイトルのまま(以前は確認を開いた瞬間に
                   画面が裏の潜航中バトルへ差し替わってしまい、キャンセルするとそれが
-                  見えてしまっていた)。確定した時だけ帰還画面(phase:"return")へ進む。 */}
+                  見えてしまっていた)。確定した時だけ帰還画面(phase:"return")へ進む。
+                  titleReturnGoal が "zoneSelect" の場合(中断中に「海域を選んで再挑戦」を
+                  押した経路)は、帰還画面の「母船へ」を押した後の行き先を海域選択に変える
+                  (g.returnNext、帰還画面側で参照)。 */}
               {titleReturnReview && (
-                <NewGameReviewOverlay g={resumable} storageN={storageN}
+                <NewGameReviewOverlay g={resumable} meta={meta} storageN={storageN}
                   onClose={() => setTitleReturnReview(false)}
-                  onConfirm={(carried) => {
+                  onConfirm={(carried, relicMaterialGain) => {
                     setMeta((prev) => {
-                      const m2 = { ...prev, carried };
+                      const m2 = { ...prev, carried, forgeMaterial: (prev.forgeMaterial || 0) + relicMaterialGain };
                       saveMeta(m2);
                       return m2;
                     });
                     setTitleReturnReview(false);
-                    setG({ ...resumable, phase: "return", returnCarried: carried });
+                    setG({ ...resumable, phase: "return", returnCarried: carried, returnNext: titleReturnGoal });
                   }} />
               )}
             </>
@@ -3882,7 +4807,14 @@ export default function StillDepths() {
             </button>
           )}
           {(unlockedZones > 0 || DEBUG) && (
-            <button className="sd-btn sm amber" onClick={() => setG({ screen: "zoneSelect" })}>
+            <button className="sd-btn sm amber" onClick={() => {
+              // 中断中の潜航がある状態で直接 zoneSelect へ飛ばすと、startDive の
+              // clearGameState() でその場の装備・遺物・消耗品が帰還の持ち帰り選択を
+              // 経由せずそのまま消えてしまう(実バグ経路)。中断中は必ず一度、通常の
+              // 「帰還する」と同じ確認・持ち帰り選択を経由させる。
+              if (resumable) { setTitleReturnGoal("zoneSelect"); setTitleReturnReview(true); }
+              else setG({ screen: "zoneSelect" });
+            }}>
               {DEBUG ? "🛠 ステージ選択(全解放)" : "海域を選んで再挑戦"}
             </button>
           )}
@@ -3890,8 +4822,7 @@ export default function StillDepths() {
             <FlaskConical size={13} style={{ marginRight: 5, verticalAlign: -2 }} />遊び方
           </button>
           <div className="sd-stat">
-            潜航 {meta.dives} 回 ／ 喪失 {meta.deaths} 回 ／ 最深 {depthLabel(meta.bestDepth)}({depthMeters(meta.bestDepth)}m)<br />
-            名簿 {collected} / {totalKinds} 種 ／ 遺物枠 {relicN} ／ ストレージ持出枠 {carryN}
+            潜航 {meta.dives} 回 ／ 喪失 {meta.deaths} 回 ／ 最深 {depthLabel(meta.bestDepth)}({depthMeters(meta.bestDepth)}m)
             {meta.clears > 0 && <> ／ 星海到達 {meta.clears} 回</>}
           </div>
         </div>
@@ -3903,15 +4834,24 @@ export default function StillDepths() {
 
   /* ---------- ゾーン選択(再挑戦 / デバッグ全解放) ---------- */
   if (g.screen === "zoneSelect") {
-    const unlockedZones = DEBUG ? 10 : Math.min(meta.checkpoint - 1, 9);
+    // checkpoint は「海域10(最終)の主を倒しても」それ以上は進めない(海域11が無いため)ので
+    // 10のまま据え置かれる。そのため Math.min(checkpoint-1, 9) だけで判定すると、海域10の
+    // インデックス(9)は checkpoint が11以上にならない限り永遠にロックされたままになり、
+    // エンディングを見た後は最終ボスに二度と再挑戦できなくなってしまう(実バグ)。
+    // meta.clears(周回クリア回数、victory() の zone>=10 分岐でのみ加算)が1以上なら、
+    // 海域10も再挑戦可能として扱う。
+    const unlockedZones = DEBUG ? 10 : (meta.clears > 0 ? 10 : Math.min(meta.checkpoint - 1, 9));
     return (
       <div className="sd-root sd-root-dive">
         <style>{CSS}</style>
         <Backdrop depth={1} />
         <div className="sd-scan" /><div className="sd-vig" />
+        {/* 下部タブバー(HomeTabBar)は常時表示されるため、そのぶんの余白を確保する
+            (sd-stage-no-tabbarは付けない。以前は付けていたが、タブバー自体はこの画面でも
+            表示されるようになっており、付けたままだと決定ボタンがタブバーの裏に隠れて
+            押せなくなる実バグがあった)。「メイン」タブが戻る操作を兼ねるため、
+            画面専用の「← 戻る」ボタンは置かない。 */}
         <div className="sd-stage">
-          {/* 一覧が短い時に画面上部だけに寄って戻るボタンが浮いてしまわないよう、
-              本体をスクロール領域にして戻るボタンは画面下部に固定する。 */}
           <div className="sd-scroll-body">
             <div style={{ position: "relative", zIndex: 2, padding: "20px 0 0" }}>
               <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".2em", color: "var(--cyan)", marginBottom: 8 }}>
@@ -3944,11 +4884,6 @@ export default function StillDepths() {
               </div>
             </div>
           </div>
-          <div className="sd-fixed-footer">
-            <div className="sd-rows" style={{ margin: 0, justifyContent: "center" }}>
-              <button className="sd-btn sm" onClick={() => setG({ screen: "title" })}>← 戻る</button>
-            </div>
-          </div>
         </div>
         {metaOverlays(() => setG({ screen: "title" }))}
         <HomeTabBar onHome={() => setG({ screen: "title" })} />
@@ -3960,7 +4895,7 @@ export default function StillDepths() {
   if (g.screen === "select") {
     return (
       <>
-        <CrewSelect meta={meta} onStart={startDive} onBack={() => setG({ screen: "title" })}
+        <CrewSelect meta={meta} setMeta={setMeta} onStart={startDive}
           pendingZone={g.pendingZone ?? null} />
         {metaOverlays(() => setG({ screen: "title" }))}
         <HomeTabBar onHome={() => setG({ screen: "title" })} />
@@ -4001,8 +4936,10 @@ export default function StillDepths() {
   // 見えない位置)にしか無かった。フェーズごとに内容は違うが、行動バー(常に画面下部に
   // 固定)側にも同じ操作を出し、スクロールしなくても押せるようにする。
   const nextAction = (() => {
-    if (g.phase === "battle" || g.phase === "lost" || g.phase === "ending" || g.phase === "return") return null;
-    if (g.phase === "prep") return { label: "戦闘を開始する", onClick: beginBattle };
+    // prep(ボス前の準備)は専用カードが「装備・収納を開く」「戦闘を開始する →」を
+    // 自前で持つため、ここでは出さない(以前はここにも出しており、同じ「戦闘を開始する」
+    // ボタンが画面に2つ並ぶ実バグがあった)。
+    if (g.phase === "battle" || g.phase === "lost" || g.phase === "ending" || g.phase === "return" || g.phase === "prep") return null;
     if (g.phase === "gate" && !g.eventDone) return { label: "強行突破する", onClick: gateForceThrough, danger: true };
     if (g.phase === "spoils") {
       return {
@@ -4030,13 +4967,29 @@ export default function StillDepths() {
         </div>
       )}
 
+      {/* 2026-11-12: 海域が切り替わった瞬間だけの専用カット。タップで早送り(スキップ)できる。 */}
+      {zoneCut && (
+        <div className="sd-zone-cut" onClick={() => setZoneCut(null)}>
+          {zoneBgUrl(zoneCut.zi) && <img className="zc-bg" src={zoneBgUrl(zoneCut.zi)} alt="" />}
+          <div className="zc-vig" />
+          <div className="zc-num">海 域 {zoneCut.zi + 1}</div>
+          <div className="zc-line" />
+          <div className="zc-name">{zoneCut.name}</div>
+          <div className="zc-depth">{zoneCut.depth}</div>
+        </div>
+      )}
+
       {/* 深度ゲージ */}
       <div className="sd-gauge">
         {[0, 2, 4, 6, 8, 10].map((n) => <span key={n}>{n * 1000}m</span>)}
         <div className="sd-cursor" style={{ top: `${(g.depth / 100) * 100}%` }} />
       </div>
 
-      <div className="sd-stage">
+      {/* 潜航中(戦闘・道中イベント等)は下部タブバーを非表示にしているが、.sd-stage側の
+          下余白(タブバーぶんの84px)がそのまま残っていたため、ログの下に意味のない
+          空白ができていた。タブバーが実際に出ている時(帰還・全滅・エンディング)だけ
+          その余白を確保する。 */}
+      <div className={`sd-stage ${["lost", "ending", "return"].includes(g.phase) ? "" : "sd-stage-no-tabbar"}`}>
         {/* テレメトリ: 左=進捗(見るだけ)/ 中央=海域名・深度(一番見る情報)。
             メイン・強化・スキル・図鑑・設定は下部の固定タブバー(HomeTabBar)に一本化した
             (以前はここにも同じ行き先の小さいアイコンを並べていたが、タブバーが全画面で
@@ -4050,7 +5003,7 @@ export default function StillDepths() {
               ))}
             </div>
             {g.scrapCount > 0 && (
-              <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--ink-dim)" }}>⚙{g.scrapCount}</span>
+              <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--ink-dim)" }}>⚙{g.scrapCount}</span>
             )}
           </div>
           <div className="sd-tele-c">
@@ -4063,44 +5016,76 @@ export default function StillDepths() {
         {(() => {
           const bossE = g.phase === "battle" && g.enemies.find((e) => e.boss && e.hp > 0);
           const bossImg = bossE && ASSETS[bossE.asset]?.img;
+          // 通常戦闘(ボス戦以外)で敵が3体以上出る編成は、既定のカードサイズのままだと
+          // 狭い画面で1行に収まらず折り返してしまう。3体が1行に収まるよう縮小する。
+          // 2026-11-11: ボス戦でも「取り巻き(summons)が出てくると画像が崩れる」という
+          // 指摘を受け、ボス戦は対象外にしていた条件を外した。ボス本体のカードは
+          // .sd-enemy.boss.cinema のCSS詳細度が.compactより高いため大きさは変わらず、
+          // 取り巻きのカードだけが縮小されるので、boss戦ではより少ない数(2体=本体+1体)で
+          // 早めに縮小する。
+          const compactField = g.phase === "battle"
+            && (bossE ? g.enemies.length >= 2 : g.enemies.length >= 3);
+          // 2026-11-12: 「関所などのイベントに出るとスクロール真ん中くらいにされる」という
+          // 指摘。.sd-field は align-items: center で縦中央寄せしているため、戦闘以外の
+          // イベントカード(関所・残骸・補給・行商・人魚・救難信号等)がscrollY を使う高さに
+          // なると、中央寄せの結果カードの上半分がスクロール領域の「負の位置」に押し出され、
+          // scrollTop=0 の初期表示でもカード中央あたりから見える状態になっていた
+          // (scrollTopを0にリセットする既存のeffectだけでは直らない、中央寄せそのものが原因)。
+          // 戦闘(複数の敵カードが並ぶ)以外は上寄せにして、常に一番上から見えるようにする。
+          const topAlignField = g.phase !== "battle";
           return (
-        <div ref={fieldRef} className={`sd-field ${bossE ? "hasboss" : ""}`}>
+        <div ref={fieldRef} className={`sd-field ${bossE ? "hasboss" : ""} ${compactField ? "compact" : ""} ${topAlignField ? "top" : ""}`}>
           {bossE && bossImg && (
             <div className="sd-boss-cinema"><img src={bossImg} alt="" /></div>
           )}
           {g.phase === "battle" && g.enemies.map((e) => (
             <EnemyCard key={e.id} e={e} scanned={meta.scanned || {}} aiming={g.aiming}
-              hitId={g.hitId} floats={g.floats} cinema={!!bossE && e.boss}
+              hitId={g.hitId} floats={g.floats} cinema={!!bossE && e.boss} compact={compactField}
               onPick={(id) => act(g.pendingSkill, id)} />
           ))}
 
-          {g.phase === "prep" && (
-            <div style={{ border: "1px solid var(--line)", background: "var(--hull)", padding: "26px 30px", textAlign: "center", maxWidth: 440, borderRadius: 18 }}>
-              <Shield size={38} color="var(--cyan)" strokeWidth={1.3} style={{ margin: "0 auto 10px" }} />
-              <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--cyan)" }}>
-                {g.nodes[g.node] === "boss" ? "主との交戦が近い" : "反応を検知"}
+          {g.phase === "prep" && (() => {
+            // 2026-11-09: 準備フェーズはボス戦の直前だけに限定(enterNode参照)。
+            // 2026-11-10: 潜航開始直後の最初の1戦でも装備を整える機会が欲しいという要望を
+            // 受け、通常戦闘でも挟む例外を追加した。文言はボス前/潜航開始直後で分ける。
+            const isBoss = g.nodes[g.node] === "boss";
+            return (
+              <div style={{ border: "1px solid var(--line)", background: "var(--hull)", padding: "26px 30px", textAlign: "center", maxWidth: 440, borderRadius: 18 }}>
+                <Shield size={38} color="var(--cyan)" strokeWidth={1.3} style={{ margin: "0 auto 10px" }} />
+                <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--cyan)" }}>
+                  {isBoss ? "主との交戦が近い" : "潜航準備"}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--ink-dim)", margin: "8px 0 14px", lineHeight: 1.85 }}>
+                  {isBoss ? "この深度の主が潜んでいる。戦闘の前に装備を整えておこう。" : "最初の反応を検知した。戦闘の前に装備を整えておこう。"}
+                </div>
+                <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>装備・収納を開く</button>
+                <div style={{ marginTop: 14 }}><button className="sd-btn pri" onClick={beginBattle}>戦闘を開始する →</button></div>
+                <QuickUseRow bag={g.bag} onUse={consumeItem} />
               </div>
-              <div style={{ fontSize: 12, color: "var(--ink-dim)", margin: "8px 0 14px", lineHeight: 1.85 }}>
-                {g.nodes[g.node] === "boss"
-                  ? "この深度の主が潜んでいる。戦闘の前に装備を整えておこう。"
-                  : "この先で交戦になる。戦闘の前に装備を整えておこう。"}
-              </div>
-              <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>装備・収納を開く</button>
-              <div style={{ marginTop: 14 }}><button className="sd-btn pri" onClick={beginBattle}>戦闘を開始する →</button></div>
-            </div>
-          )}
+            );
+          })()}
 
           {g.phase === "wreck" && (
             <div style={{ border: "1px solid var(--line)", background: "var(--hull)", padding: "26px 30px", textAlign: "center", maxWidth: 440, borderRadius: 18 }}>
               <Anchor size={38} color="var(--cyan)" strokeWidth={1.3} style={{ margin: "0 auto 10px" }} />
               <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--cyan)" }}>残骸を発見</div>
               <div style={{ fontSize: 12, color: "var(--ink-dim)", margin: "8px 0 14px", lineHeight: 1.85 }}>
-                以前の潜航隊のものらしい。装備や遺物が残っている可能性が高い。
+                前の潜航隊の残骸。
               </div>
-              {!g.eventDone
-                ? <button className="sd-btn pri" onClick={searchWreck}>調査する</button>
-                : <div className="sd-grid">{g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" hint={gearHint(d)} />)}</div>}
-              <div style={{ marginTop: 14 }}><button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button></div>
+              {!g.eventDone ? (
+                <button className="sd-btn pri" onClick={searchWreck}>調査する</button>
+              ) : g.relicChoice ? (
+                <>
+                  <div style={{ fontSize: 12, color: "var(--amber)", margin: "0 0 10px" }}>
+                    遺物の反応を{g.relicChoice.length}つ捕捉した。<b style={{ color: "var(--ink)" }}>持ち帰れるのは1つだけ</b>。
+                  </div>
+                  <div className="sd-grid">
+                    {g.relicChoice.map((r) => <Cell key={r.id} item={r} onClick={() => pickRelicChoice(r)} actionLabel="選ぶ" />)}
+                  </div>
+                </>
+              ) : (
+                <div className="sd-grid">{g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" hint={gearHint(d)} />)}</div>
+              )}
             </div>
           )}
 
@@ -4109,12 +5094,11 @@ export default function StillDepths() {
               <Activity size={38} color="var(--ok)" strokeWidth={1.3} style={{ margin: "0 auto 10px" }} />
               <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--ok)" }}>補給地点</div>
               <div style={{ fontSize: 12, color: "var(--ink-dim)", margin: "8px 0 14px", lineHeight: 1.85 }}>
-                与圧の効いた空洞。ここで隊を立て直せる(HP45%回復・戦闘不能者も復帰)。
+                与圧の効いた空洞。
               </div>
               {!g.eventDone
                 ? <button className="sd-btn pri" onClick={resupply}>隊を休ませる</button>
                 : g.drops.length > 0 && <div className="sd-grid">{g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" />)}</div>}
-              <div style={{ marginTop: 14 }}><button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button></div>
             </div>
           )}
 
@@ -4124,8 +5108,7 @@ export default function StillDepths() {
                 <Icon assetId="nodeScrap" size={84} color="var(--cyan)" style={{ margin: "0 auto 12px" }} />
                 <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--cyan)" }}>廃品回収機</div>
                 <div style={{ fontSize: 12, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.8 }}>
-                  不要な収納品を分解し、<b style={{ color: "var(--ink)" }}>鉄屑</b>に変える。レアなものほど多く戻る。<br />
-                  <span style={{ color: "var(--ink-dimmer)" }}>鉄屑はこの潜航限定 — 全滅すると失われる。ロック中のアイテムはスクラップできません。</span>
+                  不要な品を<b style={{ color: "var(--ink)" }}>鉄屑</b>に変える。
                 </div>
               </div>
               {g.bag.length > 0 ? (
@@ -4142,7 +5125,6 @@ export default function StillDepths() {
               ) : (
                 <div style={{ textAlign: "center", color: "var(--ink-dimmer)", fontSize: 12 }}>収納は空です。</div>
               )}
-              <div style={{ marginTop: 14, textAlign: "center" }}><button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button></div>
             </div>
           )}
 
@@ -4152,7 +5134,7 @@ export default function StillDepths() {
                 <Icon assetId="nodeShop" size={84} color="var(--amber)" style={{ margin: "0 auto 12px" }} />
                 <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--amber)" }}>行商</div>
                 <div style={{ fontSize: 12, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.8 }}>
-                  鉄屑と回復用品を交換できる。<span style={{ color: "var(--amber)" }}>所持 鉄屑 {g.scrapCount || 0}</span>
+                  <span style={{ color: "var(--amber)" }}>所持 鉄屑 {g.scrapCount || 0}</span>
                 </div>
               </div>
               <div className="sd-grid">
@@ -4168,7 +5150,6 @@ export default function StillDepths() {
                 })}
               </div>
               {g.full && <div className="sd-note">収納に空きがありません。「装備」から不要な物を破棄するか、そのまま進んでください。</div>}
-              <div style={{ marginTop: 14, textAlign: "center" }}><button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button></div>
             </div>
           )}
 
@@ -4178,8 +5159,7 @@ export default function StillDepths() {
                 <Icon assetId="nodeGate" size={84} color="var(--danger)" style={{ margin: "0 auto 12px" }} />
                 <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--danger)" }}>関所</div>
                 <div style={{ fontSize: 12, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.8 }}>
-                  先へ進むには何かを1つ捧げる必要がある。<br />
-                  捧げずに進むと、隊員全員が10ダメージを受ける(戦闘不能にはならない)。
+                  何かを1つ捧げると、無傷で通過できる。
                 </div>
               </div>
               {!g.eventDone ? (
@@ -4199,7 +5179,7 @@ export default function StillDepths() {
                   </div>
                 </>
               ) : (
-                <div style={{ marginTop: 6, textAlign: "center" }}><button className="sd-btn pri" onClick={proceed}>降下を続ける ↓</button></div>
+                <div style={{ textAlign: "center", color: "var(--ok)", fontSize: 12 }}>通過できた。</div>
               )}
             </div>
           )}
@@ -4210,13 +5190,12 @@ export default function StillDepths() {
                 <Icon assetId="nodeMermaid" size={84} color="var(--cyan)" style={{ margin: "0 auto 12px" }} />
                 <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--cyan)" }}>人魚との出会い</div>
                 <div style={{ fontSize: 12, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.8 }}>
-                  静かにこちらを見ている。祝福を受けると、隊全体の攻撃力が10ターンの間 +25%上昇する。
+                  静かにこちらを見ている。
                 </div>
               </div>
               {!g.eventDone
                 ? <div style={{ textAlign: "center" }}><button className="sd-btn pri" onClick={receiveBlessing}>祝福を受ける</button></div>
                 : <div style={{ textAlign: "center", color: "var(--ok)", fontSize: 12 }}>祝福を受けた。</div>}
-              <div style={{ marginTop: 14, textAlign: "center" }}><button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button></div>
             </div>
           )}
 
@@ -4241,9 +5220,6 @@ export default function StillDepths() {
                 </div>
               )}
               {g.eventDone && <div style={{ textAlign: "center", color: "var(--ink-dim)", fontSize: 12 }}>信号は途絶えた。</div>}
-              <div style={{ marginTop: 14, textAlign: "center" }}>
-                <button className="sd-btn sm" onClick={proceed}>降下を続ける ↓</button>
-              </div>
             </div>
           )}
 
@@ -4256,12 +5232,29 @@ export default function StillDepths() {
               {g.drops.length > 0 && <div className="sd-grid">{g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" hint={gearHint(d)} />)}</div>}
               {g.full && <div className="sd-note">収納に空きがありません。「装備」から不要な物を破棄するか、置いて進んでください。</div>}
               {rewardAdFailNote({ marginTop: 8 })}
-              <div className="sd-rows" style={{ justifyContent: "center" }}>
-                {g.drops.length > 1 && <button className="sd-btn sm" onClick={takeAll}>すべて回収</button>}
-                <button className="sd-btn pri" onClick={proceed}>
-                  {g.node + 1 < g.nodes.length ? "先へ進む →" : `深度 ${depthMeters(g.depth + 1)}m へ ↓`}
-                </button>
-              </div>
+              {/* 「先へ進む」系は画面下部の固定行動バー(nextAction)に常時出ているため、
+                  ここに同じボタンを重ねて置かない(以前は同じラベル・同じ操作のボタンが
+                  カード内とバーの2箇所に並んで出る実バグがあった)。「すべて回収」だけは
+                  ここにしかない固有の操作なので残す。 */}
+              {g.drops.length > 1 && (
+                <div className="sd-rows" style={{ justifyContent: "center" }}>
+                  <button className="sd-btn sm" onClick={takeAll}>すべて回収</button>
+                </div>
+              )}
+              <QuickUseRow bag={g.bag} onUse={consumeItem} />
+            </div>
+          )}
+
+          {/* 2026-11-10: 画面下部の固定行動バーに置いていたが、「カードから離れていて
+              見づらい」という指摘を受け、各イベントカードの直下(このスクロール領域内)に
+              移した。固定バー側は撤去済みなので重複はしない。 */}
+          {nextAction && (
+            <div style={{ display: "flex", justifyContent: "center", width: "100%" }}>
+              <button className={`sd-btn ${nextAction.danger ? "" : "pri"}`}
+                style={{ minWidth: 200, ...(nextAction.danger ? { color: "var(--danger)", borderColor: "var(--danger)" } : {}) }}
+                onClick={nextAction.onClick}>
+                {nextAction.label}
+              </button>
             </div>
           )}
         </div>
@@ -4300,11 +5293,6 @@ export default function StillDepths() {
                 ) : (
                   <>
                     <span className="sd-prompt">{activeCrew ? `▶ ${activeCrew.name}` : "行動中…"}</span>
-                    {(g.relics || []).length > 0 && (
-                      <span style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)" }}>
-                        遺{g.relics.length}/{relicN}
-                      </span>
-                    )}
                     <button className="sd-btn sm" style={{ marginLeft: "auto" }}
                       onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>
                       収納 {g.bag.length}/{bagCap}
@@ -4334,42 +5322,41 @@ export default function StillDepths() {
               </div>
             </>
           )}
-          {g.phase !== "battle" && g.phase !== "lost" && g.phase !== "ending" && (
+          {/* prep(ボス前の準備)は専用カードに「装備・収納を開く」「戦闘を開始する →」を
+              持っているため、この汎用バーは出さない(以前は出しており、「戦闘を開始する」
+              ボタンが画面に2つ重複して表示される実バグがあった)。 */}
+          {g.phase !== "battle" && g.phase !== "lost" && g.phase !== "ending" && g.phase !== "prep" && (
             <div className="sd-acts-sub">
               {(g.relics || []).length > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--ink-dimmer)" }}>
+                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)" }}>
                   遺物: {g.relics.map((r) => r.name).join(" · ")}
                 </span>
               )}
               {/* 戦闘中の「収納」ボタンと位置を揃えるため、常に右端固定にする */}
-              <button className="sd-btn sm" style={{ marginLeft: nextAction ? 0 : "auto" }}
+              <button className="sd-btn sm" style={{ marginLeft: "auto" }}
                 onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>
                 装備・収納 {g.bag.length}/{bagCap}
               </button>
-              {/* 次へ進む系のボタン。以前はイベントカードの一番下(スクロールしないと
-                  見えない位置)にしか無く見づらかったため、ここにも常時固定で置く。 */}
-              {nextAction && (
-                <button className={`sd-btn sm ${nextAction.danger ? "" : "pri"}`}
-                  style={nextAction.danger ? { marginLeft: "auto", color: "var(--danger)", borderColor: "var(--danger)" } : { marginLeft: "auto" }}
-                  onClick={nextAction.onClick}>
-                  {nextAction.label}
-                </button>
-              )}
             </div>
           )}
         </div>
 
-        {/* クルー編成(最大8人・縦4×横2グリッド) — ボタンの下に配置 */}
-        <div className={`sd-crew ${g.allyAim ? "picking" : ""}`} style={{ marginTop: 6 }}>
-          {g.crew.map((c, i) => (
-            <CrewRow key={c ? c.id : `slot${i}`} c={c}
-              active={g.phase === "battle" && i === g.turnIdx && !g.busy}
-              acted={g.phase === "battle" && i < g.turnIdx}
-              pick={!!g.allyAim && !!c && c.hp < c.maxHp}
-              onPick={() => c && pickAlly(c.id)}
-              onInfo={() => c && setSkillTip(CREW_TYPES[c.type].skill)} />
-          ))}
-        </div>
+        {/* クルー編成(最大8人・縦4×横2グリッド) — ボタンの下に配置。
+            戦闘中・交戦直前(prep)はHP確認に必要だが、道中イベント・戦利品受け取りなどの
+            アイテム中心の画面では不要なので隠し、空いた分だけ .sd-field(スクロール領域)を
+            広く使えるようにする(flex: 1 1 0 で自動的に伸びる)。 */}
+        {(g.phase === "battle" || g.phase === "prep") && (
+          <div className={`sd-crew ${g.allyAim ? "picking" : ""}`} style={{ marginTop: 6 }}>
+            {g.crew.map((c, i) => (
+              <CrewRow key={c ? c.id : `slot${i}`} c={c}
+                active={g.phase === "battle" && i === g.turnIdx && !g.busy}
+                acted={g.phase === "battle" && i < g.turnIdx}
+                pick={!!g.allyAim && !!c && c.hp < c.maxHp}
+                onPick={() => c && pickAlly(c.id)}
+                onInfo={() => c && setSkillTip(CREW_TYPES[c.type].skill)} />
+            ))}
+          </div>
+        )}
 
         {/* ログ(スクロール可能) */}
         <div className="sd-log" ref={logRef} role="button" onClick={() => setLogOpen(true)}>
@@ -4378,50 +5365,6 @@ export default function StillDepths() {
           ))}
         </div>
       </div>
-
-      {/* ── 武器の入れ替え(武器だけのポップアップ。タップ2回、またはドラッグ&ドロップ) ── */}
-      {weaponSwapOpen && (
-        <div className="sd-ov top" onClick={() => setWeaponSwapOpen(false)}>
-          <div className="sd-ov-inner">
-            <div className="sd-sheet" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
-              <div className="sd-sheet-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <h2>武器の入れ替え</h2>
-                <button className="sd-btn sm" aria-label="閉じる" onClick={() => setWeaponSwapOpen(false)}><X size={14} /></button>
-              </div>
-              <div className="sd-sub" style={{ color: "var(--amber)" }}>
-                {weaponSwapFirst ? "入れ替える相手をもう1人タップしてください。" : "2人を順にタップするか、ドラッグして重ねると武器を入れ替えます。"}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, margin: "10px 0", touchAction: "none" }}>
-                {g.crew.filter(Boolean).map((c) => (
-                  <div key={c.id} data-wsw-id={c.id} role="button"
-                    className={`sd-cell ${weaponSwapFirst === c.id ? "on" : ""}`}
-                    style={{ display: "flex", justifyContent: "space-between", padding: "10px 12px", cursor: "pointer", userSelect: "none" }}
-                    onPointerDown={(e) => { e.currentTarget.dataset.down = "1"; try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch (err) { /* noop */ } }}
-                    onPointerUp={(e) => {
-                      const el = e.currentTarget;
-                      if (el.dataset.down !== "1") return;
-                      el.dataset.down = "";
-                      const hit = document.elementFromPoint?.(e.clientX, e.clientY)?.closest?.("[data-wsw-id]");
-                      const targetId = hit?.getAttribute("data-wsw-id");
-                      if (targetId && targetId !== c.id) { swapCrewWeapons(c.id, targetId); setWeaponSwapFirst(null); }
-                    }}
-                    onClick={() => {
-                      if (!weaponSwapFirst) setWeaponSwapFirst(c.id);
-                      else if (weaponSwapFirst === c.id) setWeaponSwapFirst(null);
-                      else { swapCrewWeapons(weaponSwapFirst, c.id); setWeaponSwapFirst(null); }
-                    }}>
-                    <b>{c.name}</b>
-                    <span>{c.weapon ? c.weapon.name : "武器なし"}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="sd-rows" style={{ justifyContent: "center" }}>
-                <button className="sd-btn pri" onClick={() => setWeaponSwapOpen(false)}>閉じる</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ── 戦闘ログ全文(ログ欄をタップで開く) ── */}
       {logOpen && (
@@ -4455,11 +5398,11 @@ export default function StillDepths() {
           ここ(潜航中)はキャンセルすればその場のダイアログを閉じるだけで、潜航はそのまま
           続けられる。 */}
       {g.newGameReview && (
-        <NewGameReviewOverlay g={g} storageN={storageN}
+        <NewGameReviewOverlay g={g} meta={meta} storageN={storageN}
           onClose={() => setG((s) => ({ ...s, newGameReview: false }))}
-          onConfirm={(carried) => {
+          onConfirm={(carried, relicMaterialGain) => {
             setMeta((prev) => {
-              const m2 = { ...prev, carried };
+              const m2 = { ...prev, carried, forgeMaterial: (prev.forgeMaterial || 0) + relicMaterialGain };
               saveMeta(m2);
               return m2;
             });
@@ -4483,33 +5426,13 @@ export default function StillDepths() {
             </div>
           </div>
           <div className="sd-fs-body">
-            <div className="sd-lab" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span>クルーと装備</span>
-              {g.phase !== "battle" && (
-                <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
-                  {/* カードのドラッグ&タップ入れ替えは、ここでモードを明示的に選んだ時だけ有効。
-                      アイコン+ラベルで「今どのモードか」が一目で分かるようにする。 */}
-                  <button className={`sd-btn sm ${gearSwapMode ? "on" : ""}`}
-                    aria-label="装備交換モード"
-                    onClick={() => { setInteractionMode((m) => m === "gearSwap" ? null : "gearSwap"); setReorderFirst(null); }}>
-                    <Repeat size={13} style={{ marginRight: 4, verticalAlign: -2 }} />装備交換
-                  </button>
-                  <button className={`sd-btn sm ${reorderMode ? "on" : ""}`}
-                    aria-label="並び替えモード"
-                    onClick={() => { setInteractionMode((m) => m === "reorder" ? null : "reorder"); setReorderFirst(null); }}>
-                    <ArrowLeftRight size={13} style={{ marginRight: 4, verticalAlign: -2 }} />並び替え
-                  </button>
-                  <button className="sd-btn sm" onClick={() => { setWeaponSwapFirst(null); setWeaponSwapOpen(true); }}>
-                    武器入れ替え
-                  </button>
-                </div>
-              )}
-            </div>
+            {bagTab === "equip" && (<>
+            <div className="sd-lab">クルーと装備</div>
             {(reorderMode || gearSwapMode) && (
               <div className="sd-sub" style={{ color: "var(--amber)", marginBottom: 6 }}>
                 {reorderFirst
                   ? "入れ替える相手をもう1人選んでください。"
-                  : `${reorderMode ? "並び替え" : "装備一式を交換"}たいクルーを2人、順にタップするかドラッグしてください。`}
+                  : `${reorderMode ? "並び替え" : "装備一式を交換し"}たいクルーを2人、順にタップするかドラッグしてください。`}
               </div>
             )}
             <div className="sd-grid">
@@ -4532,27 +5455,40 @@ export default function StillDepths() {
                     // ドラッグ&ドロップ: モード(並び替え/装備交換)を明示的に選んでいる時だけ有効。
                     // 何も選んでいない閲覧モードでは、誤操作で入れ替わらないようドラッグ自体を起動しない。
                     // 戦闘中は(装備の着脱そのものが禁止のため)ドラッグを起動しない。
+                    // ポインタ捕捉(setPointerCapture)はここで行うが、見た目を変える setState は
+                    // 実際に一定距離動くまで呼ばない(タップがドラッグ扱いされてclickが潰れるのを防ぐ)。
                     onPointerDown={(e) => {
                       if (g.phase === "battle" || !swapModeActive) return;
                       e.currentTarget.setPointerCapture(e.pointerId);
-                      setDragCrewId(c.id);
-                      setDragOverCrewId(c.id);
-                      setDragPos({ x: e.clientX, y: e.clientY });
+                      dragStartRef.current = { id: c.id, x: e.clientX, y: e.clientY };
                     }}
                     onPointerMove={(e) => {
-                      if (dragCrewId !== c.id) return;
+                      const start = dragStartRef.current;
+                      if (!start || start.id !== c.id) return;
+                      if (dragCrewId !== c.id) {
+                        // まだドラッグ開始していない: 閾値を超えて初めてドラッグ扱いにする
+                        // (閾値を超えたこの1回の move イベントでホバー先も確定させる。
+                        // ここで return してしまうと、move が1回しか来ない操作では
+                        // dragOverCrewId が自分自身のままになり、ドロップが成立しない)
+                        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return;
+                        setDragCrewId(c.id);
+                      }
                       setDragPos({ x: e.clientX, y: e.clientY });
                       const el = document.elementFromPoint(e.clientX, e.clientY);
                       const cardEl = el && el.closest("[data-crew-card]");
                       setDragOverCrewId(cardEl ? cardEl.dataset.crewId : null);
                     }}
                     onPointerUp={() => {
-                      if (dragCrewId !== c.id) return;
+                      const start = dragStartRef.current;
+                      dragStartRef.current = null;
+                      if (!start || start.id !== c.id) return;
+                      if (dragCrewId !== c.id) return; // 閾値未満の単純タップ: onClick に委ねる
                       const targetId = dragOverCrewId;
                       setDragCrewId(null); setDragOverCrewId(null); setDragPos(null);
                       if (targetId && targetId !== c.id) { doSwap(c.id, targetId); setReorderFirst(null); }
                     }}
                     onPointerCancel={() => {
+                      dragStartRef.current = null;
                       if (dragCrewId !== c.id) return;
                       setDragCrewId(null); setDragOverCrewId(null); setDragPos(null);
                     }}
@@ -4573,39 +5509,40 @@ export default function StillDepths() {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="sd-nm" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
                         <div className={`sd-cr-bar ${pct < 30 ? "low" : ""}`} style={{ maxWidth: "none", marginTop: 4 }}><i style={{ width: `${pct}%` }} /></div>
-                        <div className="sd-cr-hp" style={{ marginTop: 2 }}>{c.hp}/{c.maxHp}</div>
+                        <div className="sd-cr-hp" style={{ marginTop: 2, whiteSpace: "normal" }}>{crewStatLine(c, g)}</div>
                       </div>
                     </div>
-                    {[["gear", "装備"], ["weapon", "武器"]].map(([field, label]) => {
-                      const item = c[field];
-                      const parts = gearStatParts(item);
-                      return (
-                        <div key={field}>
-                          <div className="sd-mt" style={{ marginTop: field === "weapon" ? 4 : 0, color: item ? "var(--cyan)" : "var(--ink-dimmer)" }}>
-                            {label}: {item ? item.name : "なし"}
-                          </div>
-                          {parts.length > 0 && <div className="sd-mt" style={{ marginTop: 2 }}><StatDelta parts={parts} /></div>}
-                          {item && g.phase !== "battle" && !reorderMode && (
-                            <button className="sd-btn sm" style={{ marginTop: 4 }}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setG((s) => {
-                                // 連打で二重に解除イベントが走っても、装備が「まだ本人についている」時だけ実行する
-                                // (外側の item は描画時点のスナップショットなので、必ず s から再取得して確認する)
-                                const tgt = s.crew.find((x) => x && x.id === c.id);
-                                if (!tgt || !tgt[field]) return s;
-                                // 収納が満杯だと外した装備の置き場が無い。満杯なら外さず、エラーを表示する。
-                                if (s.bag.length >= bagCap) return pushLog(s, "収納がいっぱいです。装備を外せません。「装備」から不要な物を破棄してください。");
-                                const removed = tgt[field];
-                                let n = { ...s, crew: s.crew.map((x) => x && x.id === c.id ? { ...x, [field]: null } : x), bag: [...s.bag, removed] };
-                                return refreshHp(n);
-                                });
-                              }}>{label}を外して収納</button>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {/* 2026-11-09: 装備/武器の表示を名前テキスト+ステータス内訳の縦並びから、
+                        アイコン2つの横並び(キャラ本体アイコンと同程度の大きさ)へ変更。
+                        ステータス内訳(旧StatDelta表示)は一覧が煩雑になるため削除し、
+                        タップで開く詳細シート(gearTip)側のみに残した。
+                        2026-11-09追記: アイコン右上の✕バッジ(18pxで押しにくい)は廃止し、
+                        アイコンをタップして開く詳細シート側に大きめの「外す」ボタンを置く形に一本化した。 */}
+                    <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
+                      {["gear", "weapon"].map((field) => {
+                        const item = c[field];
+                        const label = field === "weapon" ? "武器" : "装備";
+                        const ir = item ? rarityOf(item.rarity) : null;
+                        return item ? (
+                          <button key={field} aria-label={`${label}: ${item.name}`} style={{
+                            width: 44, height: 44, borderRadius: 10, padding: 2, flexShrink: 0,
+                            border: "1px solid var(--line)", background: `${ir.color}28`,
+                            display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer",
+                          }} onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => { e.stopPropagation(); setGearTip({ item, crewId: c.id, field, label }); }}>
+                            <Icon assetId={item.asset} size={36} color={ir.color} />
+                          </button>
+                        ) : (
+                          // 2026-11-11: 「キャラの空欄タップしたら装備できるように」という要望を
+                          // 受け、未装着のダッシュ枠もタップ可能にし、候補一覧(gearTargetPick)を開く。
+                          <button key={field} aria-label={`${label}なし(タップで装着)`} style={{
+                            width: 44, height: 44, borderRadius: 10, flexShrink: 0,
+                            border: "1px dashed var(--line)", opacity: 0.5, cursor: "pointer", background: "none",
+                          }} onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => { e.stopPropagation(); setG((s) => ({ ...s, gearTargetPick: { crewId: c.id, field } })); }} />
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}
@@ -4632,13 +5569,22 @@ export default function StillDepths() {
               );
             })()}
 
-            {(g.relics || []).length > 0 && (<>
+            {/* 2026-11-09: 「戦闘画面で遺物の記載はしなくていい」という要望を受け、戦闘中は
+                装備・収納画面でもこの遺物一覧を表示しないようにした(遺物は戦闘外でしか
+                着脱できないため、戦闘中に見せても確認のしようがなく意味が薄い)。 */}
+            {g.phase !== "battle" && (g.relics || []).length > 0 && (<>
               <div className="sd-lab">遺物 ({g.relics.length}/{relicN})</div>
-              <div className="sd-grid">{g.relics.map((r) => <Cell key={r.id} item={r} onClick={() => {}} />)}</div>
+              <div className="sd-sub" style={{ margin: "2px 0 8px" }}>長押しで効果を表示</div>
+              <div className="sd-forge-fuel-grid">
+                {g.relics.map((r) => (
+                  <RelicIconTile key={r.id} relic={r} onLongPress={(rr) => setSkillTip({ name: rr.name, desc: rr.desc, tag: "遺物" })} />
+                ))}
+              </div>
+            </>)}
             </>)}
 
-            <div className="sd-hr" />
-            <div className="sd-sub" style={{ margin: "4px 0 10px", fontSize: 10 }}>
+            {bagTab === "items" && (<>
+            <div className="sd-sub" style={{ margin: "4px 0 10px", fontSize: 12 }}>
               レア以上・回復品の自動ロックは「設定」画面でまとめて切り替えられます。
               ロックされた物は、個別に「ロック」ボタンをもう一度押せばその1点だけ解除できます。
             </div>
@@ -4666,15 +5612,33 @@ export default function StillDepths() {
                 if (list.length === 0) return null;
                 return (
                   <div key={gname}>
-                    <div style={{ fontFamily: "var(--mono)", fontSize: "9px", color: "var(--ink-dimmer)", margin: "6px 0 4px", letterSpacing: ".1em" }}>▸ 消耗品 ・ {gname}</div>
+                    <div style={{ fontFamily: "var(--mono)", fontSize: "11.5px", color: "var(--ink-dimmer)", margin: "6px 0 4px", letterSpacing: ".1em" }}>▸ 消耗品 ・ {gname}</div>
                     <div className="sd-grid">
-                      {list.map((it) => (
-                        <div key={it.id} style={{ position: "relative" }}>
-                          <Cell item={it} actionLabel={g.phase === "battle" ? "使用(ターン消費)" : "使用"} onClick={() => consumeItem(it)}
-                            sub={CONSUMABLES[it.itemId]?.kind === "bomb" ? `固定ダメージ ${bombPower(g.depth)}(敵全体)` : undefined} />
-                          <DiscardRow it={it} />
-                        </div>
-                      ))}
+                      {/* 同じ itemId はまとめて1枚のカードに(名前 ×N)。表示順を保つため
+                          最初に出てきた itemId の順でグループ化する。 */}
+                      {(() => {
+                        const stacks = [];
+                        const seen = new Set();
+                        for (const it of list) {
+                          if (seen.has(it.itemId)) continue;
+                          seen.add(it.itemId);
+                          stacks.push(list.filter((x) => x.itemId === it.itemId));
+                        }
+                        return stacks.map((grp) => {
+                          const it = grp[0];
+                          const unlocked = grp.filter((x) => !x.locked);
+                          return (
+                            <div key={it.itemId} style={{ position: "relative" }}>
+                              <Cell item={grp.length > 1 ? { ...it, name: `${it.name} ×${grp.length}` } : it}
+                                actionLabel={g.phase === "battle" ? "使用(ターン消費)" : "使用"}
+                                onClick={() => consumeItem(unlocked[0] || it)}
+                                sub={CONSUMABLES[it.itemId]?.kind === "bomb" ? `固定ダメージ ${bombPower(g.depth)}(敵全体)`
+                                  : it.starter ? "潜航開始時の支給品(持ち帰り不可)" : undefined} />
+                              <DiscardRowGroup items={grp} />
+                            </div>
+                          );
+                        });
+                      })()}
                     </div>
                   </div>
                 );
@@ -4686,7 +5650,7 @@ export default function StillDepths() {
                 収納内でも見分けやすいよう分けて表示する。 */}
             {g.bag.some((x) => x.kind === "gear" && x.slot !== "weapon") && g.phase !== "battle" && (
               <>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 装備</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 装備</div>
                 <div className="sd-grid">
                   {viewBag.filter((it) => it.kind === "gear" && it.slot !== "weapon").map((it) => (
                     <div key={it.id} style={{ position: "relative" }}>
@@ -4701,7 +5665,7 @@ export default function StillDepths() {
 
             {g.bag.some((x) => x.kind === "gear" && x.slot === "weapon") && g.phase !== "battle" && (
               <>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 武器(攻撃力特化・装備とは別枠)</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 武器(攻撃力特化・装備とは別枠)</div>
                 <div className="sd-grid">
                   {viewBag.filter((it) => it.kind === "gear" && it.slot === "weapon").map((it) => (
                     <div key={it.id} style={{ position: "relative" }}>
@@ -4717,7 +5681,7 @@ export default function StillDepths() {
             {/* 遺物カテゴリ */}
             {g.bag.some((x) => x.kind === "relic") && g.phase !== "battle" && (
               <>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 遺物</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 遺物</div>
                 <div className="sd-grid">
                   {viewBag.filter((it) => it.kind === "relic").map((it) => (
                     <div key={it.id} style={{ position: "relative" }}>
@@ -4735,16 +5699,19 @@ export default function StillDepths() {
               </>
             )}
 
-            {/* 戦闘中の装備/遺物(表示のみ) */}
-            {g.phase === "battle" && g.bag.some((x) => x.kind !== "item") && (
+            {/* 戦闘中の装備(表示のみ)。2026-11-09: 「戦闘画面で遺物の記載はしなくていい」
+                という要望を受け、遺物(kind:"relic")はここから除外した(装備のみ表示)。 */}
+            {g.phase === "battle" && g.bag.some((x) => x.kind === "gear") && (
               <>
-                <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 装備・遺物(戦闘中は使用不可)</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", margin: "8px 0 4px", letterSpacing: ".1em" }}>▸ 装備(戦闘中は使用不可)</div>
                 <div className="sd-grid">
-                  {g.bag.filter((it) => it.kind !== "item").map((it) => <Cell key={it.id} item={it} onClick={() => {}} />)}
+                  {g.bag.filter((it) => it.kind === "gear").map((it) => <Cell key={it.id} item={it} onClick={() => {}} />)}
                 </div>
               </>
             )}
+            </>)}
 
+            {/* 「潜航をやめて母船へ戻る」はどちらのタブからでも押せるよう、タブの外に置く。 */}
             <div className="sd-hr" />
             <div className="sd-rows">
               {/* タイトルの「帰還する」と全く同じ確認画面(newGameReview)を再利用する。
@@ -4757,8 +5724,39 @@ export default function StillDepths() {
               </button>
             </div>
           </div>
-          <div className="sd-fs-actions" style={{ gridTemplateColumns: "1fr auto 1fr" }}>
-            <button className="sd-btn fs-back" onClick={() => setG((s) => ({ ...s, bagOpen: false }))}>戻る</button>
+          {/* 2026-11-11: 「装備/中身の選択は画面下で操作可能に」「並び替えとかも画面下に
+              配置して」という要望を受け、タブ切り替え・モード切り替えボタンを画面上部から
+              この固定フッターへ集約した(戻るボタンと同じ、親指が届く位置)。
+              2026-11-12: 「装備, 中身, 交換, 並び替えは1つの横並びに配置して。大きさも
+              揃えてほしい」という要望を受け、2段に分かれていた4つを1段のflex行にまとめ、
+              flex:1で幅を揃えた(装備交換→交換に短縮し、長さの差を抑えた)。
+              さらに「中身」だけ件数表記({N}/{M})が付いて折り返されると、他の3つと
+              行数が変わって高さが揃わなくなる(nowrap+省略にすると逆に「中身 1...」の
+              ように読めなくなる)ため、件数は本文から外し、既存の.ff-badgeと同じ小さな
+              バッジとしてボタンの隅に重ねる形にした(ラベル自体は他の3つと同じく短い
+              1行で揃う)。 */}
+          <div className="sd-fs-actions" style={{ gridTemplateColumns: "1fr", display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className={`sd-btn sm ${bagTab === "equip" ? "pri" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }} onClick={() => setBagTab("equip")}>装備</button>
+              <button className={`sd-btn sm ${bagTab === "items" ? "pri" : ""}`} style={{ flex: 1, position: "relative", whiteSpace: "nowrap" }} onClick={() => setBagTab("items")}>
+                中身
+                <span className="ff-badge" style={{ position: "absolute", right: 2, bottom: 2 }}>{g.bag.length}/{bagCap}</span>
+              </button>
+              {bagTab === "equip" && g.phase !== "battle" && (<>
+                <button className={`sd-btn sm ${gearSwapMode ? "on" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }}
+                  aria-label="装備交換モード"
+                  onClick={() => { setInteractionMode((m) => m === "gearSwap" ? null : "gearSwap"); setReorderFirst(null); }}>
+                  <Repeat size={13} style={{ marginRight: 4, verticalAlign: -2 }} />交換
+                </button>
+                <button className={`sd-btn sm ${reorderMode ? "on" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }}
+                  aria-label="並び替えモード"
+                  onClick={() => { setInteractionMode((m) => m === "reorder" ? null : "reorder"); setReorderFirst(null); }}>
+                  <ArrowLeftRight size={13} style={{ marginRight: 4, verticalAlign: -2 }} />並び替え
+                </button>
+              </>)}
+            </div>
+            <button className="sd-btn fs-back" style={{ gridColumn: "auto", justifySelf: "center" }}
+              onClick={() => setG((s) => ({ ...s, bagOpen: false }))}>戻る</button>
           </div>
         </div>
       )}
@@ -4811,7 +5809,10 @@ export default function StillDepths() {
         );
       })()}
 
-      {/* ── 装備を誰に装着するか ── */}
+      {/* ── 装備を誰に装着するか ──
+          2026-11-11: 大きな詳細カード(HPバー+現在装備名+ステータス内訳+専用ボタン)から、
+          タップ即装着のアイコンタイルに変更した。安全確認(HP不足での装着拒否)は
+          equipGearTo内部で引き続き行われるため、タップするだけで良い。 */}
       {g.equipPick && (() => {
         const gear = g.bag.find((x) => x.id === g.equipPick);
         if (!gear) return null;
@@ -4822,57 +5823,72 @@ export default function StillDepths() {
             <div className="sd-ov-inner">
               <div className="sd-sheet" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
                 <h2>誰に装着する?</h2>
-                <div className="sd-sub">「{gear.name}」を装着するクルーを選んでください。装備中の相手を選ぶと入れ替えます。</div>
-                <div className="sd-grid">
+                <div className="sd-sub">「{gear.name}」を装着するクルーをタップしてください。装備中の相手をタップすると入れ替えます。</div>
+                <div className="sd-equip-grid">
                   {g.crew.filter(Boolean).map((c) => {
                     const r = rarityOf(c.rarity);
                     const pct = (c.hp / c.maxHp) * 100;
                     const current = c[field];
-                    const deltaParts = gearDeltaParts(gear, current);
+                    const delta = gearDeltaParts(gear, current);
                     return (
-                      <div key={c.id} style={{ border: "1px solid var(--line)", padding: 10, background: "rgba(6,14,24,.6)", borderRadius: 14 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
-                          <div className="sd-cr-icon">
-                            <Icon assetId={c.asset} size={38} color={r.color} />
-                            <span className="sd-rar sd-rar-overlay" style={{ background: r.color, color: "#04121a" }}>
-                              {"★".repeat(rarityIdx(c.rarity) + 1)}
-                            </span>
-                          </div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div className="sd-nm" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
-                            <div className={`sd-cr-bar ${pct < 30 ? "low" : ""}`} style={{ maxWidth: "none", marginTop: 4 }}><i style={{ width: `${pct}%` }} /></div>
-                            <div className="sd-cr-hp" style={{ marginTop: 2 }}>{c.hp}/{c.maxHp}</div>
-                          </div>
-                        </div>
-                        <div className="sd-mt" style={{ color: current ? "var(--cyan)" : "var(--ink-dimmer)" }}>
-                          {current ? `現在(${gear.slot === "weapon" ? "武器" : "装備"}): ${current.name}` : `${gear.slot === "weapon" ? "武器" : "装備"}なし`}
-                        </div>
-                        <div className="sd-mt" style={{ marginTop: 2 }}>
-                          装着すると: <StatDelta parts={deltaParts} />
-                        </div>
-                        <button className="sd-btn sm" style={{ width: "100%", marginTop: 6 }}
-                          onClick={() => setG((s) => {
-                            // 連打で二重に装着イベントが走っても、装備が「まだ収納にある」時だけ実行する。
-                            // (1回目で既に装着済みなら、ここで弾いて二重付与を防ぐ)
-                            if (!s.bag.some((x) => x.id === gear.id)) return s;
-                            const tgt = s.crew.find((x) => x && x.id === c.id);
-                            if (!tgt) return s;
-                            const old = tgt[field];
-                            let n = {
-                              ...s, equipPick: null,
-                              bag: s.bag.filter((x) => x.id !== gear.id).concat(old ? [old] : []),
-                              crew: s.crew.map((x) => x && x.id === c.id ? { ...x, [field]: gear } : x),
-                            };
-                            return pushLog(refreshHp(n), `${tgt.name}が${gear.name}を装着した。`);
-                          })}>
-                          {current ? "入れ替えて装着" : "装着する"}
-                        </button>
-                      </div>
+                      <button key={c.id} className="sd-equip-tile"
+                        onClick={() => setG((s) => equipGearTo(s, gear.id, c.id, field))}>
+                        <Icon assetId={c.asset} size={34} color={r.color} />
+                        <div className="eq-nm">{c.name}</div>
+                        <div className={`eq-bar ${pct < 30 ? "low" : ""}`}><i style={{ width: `${pct}%` }} /></div>
+                        <div className="eq-cur">{current ? current.name : "未装備"}</div>
+                        <div className="eq-delta"><StatDelta parts={delta} /></div>
+                      </button>
                     );
                   })}
                 </div>
                 <div className="sd-rows">
                   <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, equipPick: null }))}>やめる</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ── クルーの空欄(未装備)から、どれを装着するか ──
+          2026-11-11: 「キャラの空欄タップしたら装備できるように」という要望に対応。
+          収納にある、その枠(装備/武器)に合う候補だけをアイコンタイルで並べる。 */}
+      {g.gearTargetPick && (() => {
+        const { crewId, field } = g.gearTargetPick;
+        const tgt = g.crew.find((x) => x && x.id === crewId);
+        if (!tgt) return null;
+        const label = field === "weapon" ? "武器" : "装備";
+        const current = tgt[field];
+        const candidates = g.bag.filter((x) => x.kind === "gear" && (GEAR_SLOT_FIELD[x.slot] || "gear") === field);
+        return (
+          <div className="sd-ov top" onClick={() => setG((s) => ({ ...s, gearTargetPick: null }))}>
+            <div className="sd-ov-inner">
+              <div className="sd-sheet" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+                <h2>どれを装着する?</h2>
+                <div className="sd-sub">{tgt.name}に装着する{label}をタップしてください。現在: {current ? current.name : "未装備"}</div>
+                {candidates.length === 0 ? (
+                  <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>
+                    収納に{label}がありません。潜航で見つけて船まで持ち帰ってください。
+                  </div>
+                ) : (
+                  <div className="sd-equip-grid">
+                    {candidates.map((it) => {
+                      const r = rarityOf(it.rarity);
+                      const delta = gearDeltaParts(it, current);
+                      return (
+                        <button key={it.id} className="sd-equip-tile"
+                          onClick={() => setG((s) => equipGearTo(s, it.id, crewId, field))}>
+                          <Icon assetId={it.asset} size={34} color={r.color} />
+                          <div className="eq-nm">{it.name}</div>
+                          <div className="eq-delta"><StatDelta parts={delta} /></div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="sd-rows">
+                  <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, gearTargetPick: null }))}>やめる</button>
                 </div>
               </div>
             </div>
@@ -4956,24 +5972,48 @@ export default function StillDepths() {
           </div>
         </div>
       )}
+      {g.confirm === "relic" && (
+        <div className="sd-ov top" onClick={() => setG((s) => ({ ...s, confirm: null }))}>
+          <div className="sd-ov-inner">
+          <div className="sd-sheet" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <h2>遺物を選ばずに進みます</h2>
+            <div className="sd-sub">まだ遺物を選んでいません。ここで選ばなかった候補とは二度と出会えません。</div>
+            <div className="sd-rows">
+              <button className="sd-btn pri" style={{ marginRight: "auto" }} onClick={() => setG((s) => ({ ...s, confirm: null }))}>← 戻って選ぶ</button>
+              <button className="sd-btn sm" onClick={leaveNow}>選ばずに降下 ↓</button>
+            </div>
+          </div>
+          </div>
+        </div>
+      )}
 
       {/* 「潜航をやめて母船へ戻る」は下の newGameReview(元は「新しく始める」専用)を共用する。
           以前はここに専用の確認ダイアログがあり、持ち帰り設定を一切無視して完全に何も
           持ち帰れなかったが、死亡・タイトルからの新規開始と挙動を揃えるため統合した。 */}
 
-      {/* ── レア物資が出た時だけ出す「物資追加」広告ポップアップ(バツを押すまで出続ける) ── */}
+      {/* ── 残響片(スキルツリー通貨)/異層コア(継承枠+1)が出た時だけ出す「物資追加」
+          広告ポップアップ(バツを押すまで出続ける) ──
+          2026-11-08: 以前は☆☆☆以上の物資(装備等も含む)が1つでもあれば出ていたが、
+          視聴タイミング(表示頻度)を未調整のまま毎戦闘後のように出てしまう恐れがあるため、
+          残響片そのものが出た時(=ボス撃破時のみ、rollDropsのe.boss分岐参照)に限定した。
+          2026-11-12: 「異層コアを手に入れたら広告表示の案内をかけて」という要望を受け、
+          異常個体を捕獲した時に出る異層コア(=rollDropsのe.anomaly分岐)でも同じ案内を
+          出すようにした(仕組みは残響片の時と完全に同じ「double」コンテキストを共用する)。 */}
       {g.phase === "spoils" && !g.doubleClaimed && !g.doubleAdDismissed
-        && rewardAdUsesLeft(meta, "double") > 0 && g.drops.some((d) => rarityIdx(d.rarity) >= rarityIdx("rare")) && (
+        && rewardAdUsesLeft(meta, "double") > 0
+        && g.drops.some((d) => d.kind === "item" && (CONSUMABLES[d.itemId]?.kind === "shards" || d.itemId === "core")) && (
         <div className="sd-ov top">
           <div className="sd-ov-inner">
             <div className="sd-sheet" style={{ maxWidth: 420 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <h2>高レア物資を検出</h2>
+                <h2>{g.drops.some((d) => d.itemId === "core") ? "異層コアを検出" : "残響片を検出"}</h2>
                 <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, doubleAdDismissed: true }))}><X size={13} /></button>
               </div>
               <div className="sd-sub" style={{ margin: "8px 0 12px" }}>
-                ☆☆☆以上の物資を検出しました。広告を見ると、さらに物資が追加されます
-                (残り{rewardAdUsesLeft(meta, "double")}回)。
+                {g.drops.some((d) => d.itemId === "core")
+                  ? "継承枠を永続的に増やす異層コアを検出しました。"
+                  : "スキルツリーの通貨・残響片を検出しました。"}
+                広告を見ると、さらに物資が追加されます(残り{rewardAdUsesLeft(meta, "double")}回)。
               </div>
               {rewardAdFailNote({ marginBottom: 10 })}
               <button className="sd-btn amber sd-btn-lg" style={{ width: "100%" }}
@@ -5043,6 +6083,59 @@ export default function StillDepths() {
         </div>
       )}
 
+      {/* ── 装備/武器の詳細(クルーカードの装備/武器アイコンをタップ) ──
+          2026-11-08: 以前は装備名が素のテキストで並ぶだけで、タップしても何も起きなかった。
+          2026-11-09追記: アイコン右上の小さな✕バッジ(押しにくい)を廃止し、この詳細シートに
+          大きめの「外す」ボタンを置く形に一本化した。 */}
+      {gearTip && (() => {
+        const { item: gi, crewId, field, label } = gearTip;
+        const r = rarityOf(gi.rarity);
+        const base = gearForgeBase(gi);
+        const forgeParts = [
+          gi.hp - base.hp ? `HP+${gi.hp - base.hp}` : null,
+          gi.atk - base.atk ? `攻+${gi.atk - base.atk}` : null,
+          gi.def - base.def ? `防+${gi.def - base.def}` : null,
+        ].filter(Boolean);
+        return (
+          <div className="sd-tip" onClick={() => setGearTip(null)}>
+            <div className="sd-tip-body" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+                <div style={{ background: `${r.color}28`, borderRadius: 10, padding: 4, display: "flex", flexShrink: 0 }}>
+                  <Icon assetId={gi.asset} size={40} color={r.color} />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="sd-tip-name">{gi.name}</div>
+                  <RarTag rarity={gi.rarity} />
+                </div>
+              </div>
+              <div className="sd-tip-tag">[{GEAR_TYPES[gi.slot].label}]</div>
+              <div className="sd-mt" style={{ marginTop: 6 }}><StatDelta parts={gearStatParts(gi)} /></div>
+              {(gi.forgeLv || 0) > 0 && (
+                <div className="sd-mt" style={{ marginTop: 4, color: "var(--ok)" }}>
+                  鍛冶Lv {gi.forgeLv}/{FORGE_LV_MAX}(上乗せ: {forgeParts.length > 0 ? forgeParts.join(" ") : "まだ無し"})
+                </div>
+              )}
+              {g.phase !== "battle" && (
+                <button className="sd-btn sm" aria-label={`${label}を外して収納`} style={{ width: "100%", marginTop: 10 }}
+                  onClick={() => {
+                    // setG(updater) の結果は後から非同期にしか分からないため、「シートを
+                    // 閉じるか」はここ(現在の g)で先に見積もる。実際の解除処理は
+                    // unequipGear 内の再チェックに委ねるので、この見積もりがズレても
+                    // 複製・消失は起きない(worst case はシートの開閉だけがズレる)。
+                    const tgt = g.crew.find((x) => x && x.id === crewId);
+                    const willSucceed = !!(tgt && tgt[field] && g.bag.length < bagCap && !wouldKnockOut(tgt, g, field, null));
+                    setG((s) => unequipGear(s, crewId, field, label));
+                    if (willSucceed) setGearTip(null);
+                  }}>
+                  {label}を外して収納
+                </button>
+              )}
+              <div className="sd-tip-close">タップで閉じる</div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ── 初回案内 ── */}
       {g.coach && g.phase === "battle" && (
         <div className="sd-coach">
@@ -5066,14 +6159,19 @@ export default function StillDepths() {
             <h2 style={{ color: "var(--danger)" }}>絶 体 絶 命</h2>
             <div className="sd-sub" style={{ marginTop: 10 }}>
               観測機を再起動すれば、この場で戦線に踏みとどまれる。<br />
-              この潜航で <b style={{ color: "var(--amber)" }}>1度だけ</b> 使えます。
+              この潜航で <b style={{ color: "var(--amber)" }}>1度だけ</b> 使えます。<br />
+              <span style={{ fontSize: 12, color: "var(--ink-dimmer)" }}>復活広告は本日あと{rewardAdUsesLeft(meta, "revive")}回</span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 16 }}>
               <button className="sd-btn pri" disabled={!!g.rewardAdPending}
                 onClick={() => requestRewardAd("revive")}>
                 {g.rewardAdPending === "revive" ? "広告を読み込み中…(15秒ほど)" : "広告を見て復活する"}
               </button>
-              <button className="sd-btn sm" onClick={() => finalizeLost(g)}>あきらめる</button>
+              {/* 広告読み込み/表示中は「あきらめる」を押せなくする。これを許すと、
+                  読み込み中に死亡を確定させた後で広告の結果が遅れて届いた時、
+                  g.rewardAdPending がまだ"revive"のままなので死亡画面から復活できて
+                  しまう(死亡確定→広告視聴で無料復活、という組み合わせ技になる)。 */}
+              <button className="sd-btn sm" disabled={!!g.rewardAdPending} onClick={() => finalizeLost(g)}>あきらめる</button>
             </div>
             {rewardAdFailNote({ marginTop: 10 })}
           </div>
@@ -5094,7 +6192,7 @@ export default function StillDepths() {
               再開地点: <b style={{ color: "var(--cyan)" }}>海域 {Math.min(meta.checkpoint, 10)} の入口</b>
             </div>
             <div className="sd-grid">
-              {allSalvage(g).map((it) => (
+              {allSalvage(g, meta.carried || []).map((it) => (
                 <Cell key={it.id} item={it} on={g.pick.includes(it.id)} onClick={() => togglePick(it)}
                   actionLabel={g.pick.includes(it.id) ? "✓ 持ち帰る" : "選択する"} />
               ))}
@@ -5105,7 +6203,7 @@ export default function StillDepths() {
               </div>
               <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, pick: recommendStorage(s, storageN) }))}>推奨</button>
               <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, pick: [] }))}>解除</button>
-              <button className="sd-btn pri" onClick={surfaceAndRedive}>浮上して再編成する</button>
+              <button className="sd-btn pri" onClick={surfaceAndRedive}>浮上する</button>
             </div>
           </div>
           </div>
@@ -5156,7 +6254,7 @@ export default function StillDepths() {
                 喪失した隊 …… {meta.deaths}<br />
                 記録したクルー …… {(meta.roster || []).length} 種<br />
                 星海到達 …… {meta.clears} 回<br /><br />
-                <h3>深海ダンジョン</h3>
+                <h3>深海戦航</h3>
                 — 完 —<br /><br />
                 ……海はまだ、下へ続いている。<br />
                 (回収品と名簿を引き継いで、もう一度潜れます)
@@ -5189,10 +6287,7 @@ export default function StillDepths() {
           <div className="sd-sheet" style={{ textAlign: "center" }}>
             <div style={{ marginBottom: 4 }}><Compass size={26} color="var(--cyan)" strokeWidth={1.3} /></div>
             <h2>帰 還</h2>
-            <div className="sd-sub">
-              深度 {depthMeters(g.depth)}m まで潜り、自らの意志で潜航を切り上げた。<br />
-              持っていた物は船のストレージへ運び込まれ、以後いつでも使える。
-            </div>
+            <div className="sd-sub">深度 {depthMeters(g.depth)}m まで潜り、自らの意志で潜航を切り上げた。</div>
             {(g.returnCarried || []).length > 0 ? (
               <div className="sd-grid" style={{ textAlign: "left", margin: "10px 0" }}>
                 {g.returnCarried.map((it) => <Cell key={it.id} item={it} onClick={() => {}} />)}
@@ -5200,25 +6295,27 @@ export default function StillDepths() {
             ) : (
               <div className="sd-sub" style={{ color: "var(--ink-dimmer)", margin: "10px 0" }}>今回は何も持ち帰れなかった。</div>
             )}
-            <div className="sd-sub" style={{ fontSize: 10.5, lineHeight: 1.9, textAlign: "left", background: "rgba(6,14,24,.5)", padding: "8px 10px", borderRadius: 10 }}>
-              船の中では、下部タブの「強化」でアーティファクト(遺物)を消費してクルーを永久強化したり、
-              「スキル」で残響片を使ってスキルツリーを育てたりできます。装備・消耗品はいつでも収納から
-              クルーへ着せ替えられます。準備が整ったら、また潜航を開始してください。
-            </div>
             <div className="sd-rows" style={{ justifyContent: "center", marginTop: 10 }}>
               <button className="sd-btn pri" onClick={() => {
                 showInterstitial("toTitle");
                 clearGameState();
                 setResumable(null);
-                setG({ screen: "title" });
-              }}>母船へ</button>
+                // g.returnNext: 中断中に「海域を選んで再挑戦」を押した経路からの帰還なら、
+                // タイトルを経由せずそのまま海域選択へ進む(帰還を一度経由させることが
+                // 目的であって、タイトルへ戻すこと自体が目的ではないため)。
+                setG({ screen: g.returnNext === "zoneSelect" ? "zoneSelect" : "title" });
+              }}>{g.returnNext === "zoneSelect" ? "海域を選ぶ →" : "母船へ"}</button>
             </div>
           </div>
           </div>
         </div>
       )}
       {metaOverlays(pauseToTitle)}
-      <HomeTabBar onHome={pauseToTitle} />
+      {/* 潜航中(交戦・道中イベント・戦利品受け取りなど)は画面を広く使わせるため、
+          下部タブバーを非表示にする。母船に戻った状態(帰還・全滅・エンディング)だけは
+          「船の中では鍛冶・スキルで準備を整えて」と案内しているので、そこでは表示する。
+          タブバー非表示中でも、収納画面の「潜航をやめて母船へ戻る」から帰還できる。 */}
+      {["lost", "ending", "return"].includes(g.phase) && <HomeTabBar onHome={pauseToTitle} />}
     </div>
   );
 }
@@ -5226,11 +6323,16 @@ export default function StillDepths() {
 /* ============================================================
    帰還前の確認 ― 船のストレージへ持ち帰る物を選べる
 ============================================================ */
-function NewGameReviewOverlay({ g, storageN, onClose, onConfirm }) {
-  const salvage = allSalvage(g);
+function NewGameReviewOverlay({ g, meta, storageN, onClose, onConfirm }) {
+  // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も必ず
+  // 含める(含めないと、帰還のたびに既存ストレージが丸ごと消える一括ロストになる)。
+  const existingStorage = meta?.carried || [];
+  const salvage = allSalvage(g, existingStorage);
+  // 遺物は持ち帰り候補に出てこない(帰還すると自動で強化素材に変わるため)。
+  const relicMaterialGain = (g.relics || []).reduce((sum, r) => sum + relicMaterialValue(r), 0);
   // 初期値は推奨(ロック品優先)。死亡時の持ち帰り選択画面と同じ操作感に揃える。
   // 船内ストレージは種類を問わない共通プール(storageN)として数える。
-  const [pick, setPick] = useState(() => recommendStorage(g, storageN));
+  const [pick, setPick] = useState(() => recommendStorage(g, storageN, existingStorage));
   // 直前にタップした物。アイコンだけの一覧なので、タップした時だけ詳細(名前・説明)を
   // すぐ下に出す(推奨/解除ボタンは廃止し、タップ=選択トグルの1操作に統一した)。
   const [peekId, setPeekId] = useState(null);
@@ -5253,6 +6355,11 @@ function NewGameReviewOverlay({ g, storageN, onClose, onConfirm }) {
             この潜航を終えて母船へ戻ります。船のストレージへ持ち帰る物をタップして選んでください
             (船内ストレージ {storageN}点まで、種類を問わない共通枠)。
           </div>
+          {relicMaterialGain > 0 && (
+            <div className="sd-sub" style={{ color: "var(--amber)", margin: "0 0 4px" }}>
+              遺物は強化素材 +{relicMaterialGain} に変わります(鍛冶タブで使えます)。
+            </div>
+          )}
           {salvage.length > 0 ? (
             <div className="sd-review-icons">
               {salvage.map((it) => {
@@ -5292,7 +6399,7 @@ function NewGameReviewOverlay({ g, storageN, onClose, onConfirm }) {
           <div className="sd-rows">
             <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={onClose}>やめる</button>
             <button className="sd-btn pri"
-              onClick={() => onConfirm(salvage.filter((it) => pick.includes(it.id)))}>
+              onClick={() => onConfirm(salvage.filter((it) => pick.includes(it.id)), relicMaterialGain)}>
               この内容で帰還する
             </button>
           </div>
@@ -5354,18 +6461,18 @@ function BestiaryOverlay({ meta, tabBar }) {
     return (
       <div>
         <div className={`sd-bst-hero ${sel.isBoss || sel.isMutant ? "rare" : ""}`}>
-          <Icon assetId={asset} size={150} color={sel.isBoss || sel.isMutant ? "var(--amber)" : "var(--cyan)"} />
+          <Icon assetId={asset} size={360} color={sel.isBoss || sel.isMutant ? "var(--amber)" : "var(--cyan)"} />
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
           <div>
-            {(sel.isBoss || sel.isMutant) && <div style={{ fontFamily: "var(--mono)", fontSize: 9, letterSpacing: ".2em", color: "var(--amber)" }}>{sel.isBoss ? "主" : "変異"}</div>}
+            {(sel.isBoss || sel.isMutant) && <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, letterSpacing: ".2em", color: "var(--amber)" }}>{sel.isBoss ? "主" : "変異"}</div>}
             <div style={{ fontSize: 15, fontWeight: 700 }}>{name}</div>
           </div>
         </div>
         {lore?.note && <div className="sd-bst-lore">{lore.note}</div>}
         {chips(id, weak, resist)}
         {!sel.isBoss && !sel.isMutant && (
-          <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--ink-dim)", marginTop: 8 }}>
+          <div style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--ink-dim)", marginTop: 8 }}>
             標本
             <span className="sd-spec-dots">
               {Array.from({ length: SPECIMEN_UNLOCK }, (_, k) => <i key={k} className={k < specN ? "on" : ""} />)}
@@ -5376,7 +6483,7 @@ function BestiaryOverlay({ meta, tabBar }) {
           ? <div className="sd-bst-lore deep">{lore.deep}</div>
           : <div className="sd-bst-lore" style={{ opacity: .5 }}>生態レポート — 標本を {SPECIMEN_UNLOCK} 個集めると解放</div>)}
         {lore?.chain?.length > 0 && (
-          <div style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--ink-dimmer)", marginTop: 8 }}>
+          <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", marginTop: 8 }}>
             生態連鎖: {lore.chain.map((c) => ENEMY_BOOK[c]?.name || c).join(" · ")}
           </div>
         )}
@@ -5403,11 +6510,6 @@ function BestiaryOverlay({ meta, tabBar }) {
       {zoneBg && <img className="sd-fs-bg" src={zoneBg} alt="" />}
       <div className="sd-fs-top">
         <h2>観 測 記 録</h2>
-        {drilledIn && (
-          // 海域内・個体詳細にいる間だけの「一段戻る」。オーバーレイを閉じる戻るボタンとは
-          // 別物なので、下部タブバーではなく見出しのすぐ下に小さく置く。
-          <button className="sd-btn sm" style={{ marginTop: 6 }} onClick={goBack}>← 一覧へ戻る</button>
-        )}
         {zi == null && !sel && <div className="sd-sub" style={{ margin: "6px 0 0" }}>記録 {totalSeen} / {totalAll} 種</div>}
         {zi != null && !sel && <div className="sd-sub" style={{ margin: "6px 0 0" }}>海域 {zi + 1} {ZONES[zi].name}</div>}
       </div>
@@ -5461,6 +6563,14 @@ function BestiaryOverlay({ meta, tabBar }) {
         })()}
       </div>
 
+      {/* 2026-11-11: 「一覧へ戻るボタンが上部にあるので、下部真ん中に配置して」という
+          要望を受け、見出し直下から、戻る・決定系と同じ固定フッター(画面下の親指が
+          届く位置)へ移した。 */}
+      {drilledIn && (
+        <div className="sd-fs-actions" style={{ gridTemplateColumns: "1fr" }}>
+          <button className="sd-btn fs-back" style={{ justifySelf: "center" }} onClick={goBack}>← 一覧へ戻る</button>
+        </div>
+      )}
       {tabBar}
     </div>
   );
@@ -5477,20 +6587,56 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
   const skills = meta?.skills || {};
   const shards = meta?.shards || 0;
   const [selId, setSelId] = useState(null);
-  const [view, setView] = useState({ scale: 0.5, x: 0, y: 0 });
+  const [view, setView] = useState({ scale: 0.56, x: 0, y: 0 });
   const viewportRef = useRef(null);
   const gestureRef = useRef({ mode: null });
+  // 2026-11-10: 「前提スキルをタップしたら、そっちへ遷移したと分かるようにしてほしい」
+  // という要望を受け、指でつまんで動かす時(1:1追従が必須)はこれまで通り即座に反映しつつ、
+  // ボタン操作による不連続なジャンプ(前提タップ・カテゴリジャンプ・中心へ)だけは
+  // CSSトランジションを付けて滑らかに移動させる。選択中ノード自体は既に.selで強調表示
+  // されているので、ここでは「今どこへ動いたか」を見失わないようにするのが狙い。
+  const [panAnimating, setPanAnimating] = useState(false);
+  const panAnimTimer = useRef(null);
+  useEffect(() => () => clearTimeout(panAnimTimer.current), []);
+  const animateView = (next) => {
+    clearTimeout(panAnimTimer.current);
+    setPanAnimating(true);
+    setView(next);
+    panAnimTimer.current = setTimeout(() => setPanAnimating(false), 360);
+  };
 
   // 初期表示だけ、実際のビューポート寸法から全系統が収まる縮尺へ合わせる
-  // (テスト環境など寸法が取れない場合は既定の0.5倍のまま)。
+  // (テスト環境など寸法が取れない場合は既定の0.56倍のまま)。あまり小さくなりすぎると
+  // 「見づらい」原因になるため、下限(0.4)を設けて最低限の大きさは確保する。
   useEffect(() => {
     const el = viewportRef.current;
     const w = el?.clientWidth || 0, h = el?.clientHeight || 0;
     if (w > 0 && h > 0) {
-      const fit = (Math.min(w, h) * 0.46) / Math.max(SKILL_LAYOUT.maxRadius, 1);
-      setView((v) => ({ ...v, scale: clampScale(fit) }));
+      const fit = (Math.min(w, h) * 0.6) / Math.max(SKILL_LAYOUT.maxRadius, 1);
+      setView((v) => ({ ...v, scale: clampScale(Math.max(0.4, fit)) }));
     }
   }, []);
+  // カテゴリのクイックジャンプ: そのカテゴリのノード群の重心が画面中央に来るよう
+  // 平行移動する(タブバーを廃止した代わりの、アイコンだけの小さな導線)。
+  const jumpToCat = (cat) => {
+    const c = SKILL_LAYOUT.catCentroid[cat] || { x: 0, y: 0 };
+    animateView((v) => {
+      const scale = Math.max(v.scale, 0.62);
+      return { scale, x: -c.x * scale, y: -c.y * scale };
+    });
+  };
+  // 指定したスキルの位置が画面中央に来るよう平行移動し、そのスキルを選択する。
+  // 「前提: ○○」の名前をタップした時に使う(非対称な配置だと、前提のスキルが画面外に
+  // あって「どこにあるか分からない」ことがあるため、タップで直接そこへ連れて行く)。
+  const jumpToSkill = (id) => {
+    const p = SKILL_LAYOUT.pos[id];
+    if (!p) return;
+    animateView((v) => {
+      const scale = Math.max(v.scale, 0.62);
+      return { scale, x: -p.x * scale, y: -p.y * scale };
+    });
+    setSelId(id);
+  };
 
   const sel = selId ? SKILL_BY_ID[selId] : null;
   const owned = !!sel && !!skills[sel.id];
@@ -5535,26 +6681,37 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
     }
   };
   const zoomBy = (mult) => setView((v) => ({ ...v, scale: clampScale(v.scale * mult) }));
-  const resetView = () => setView((v) => ({ ...v, x: 0, y: 0 }));
+  const resetView = () => animateView((v) => ({ ...v, x: 0, y: 0 }));
 
-  // 前提(親)→次(子)を「親の角度のまま子の輪まで伸び、輪に沿って弧を描いて子へ着く」
-  // 折れ線(エルボー型)でつなぐ。単純な直線の放射状より配線図のような見た目になり、
-  // 同じ輪の隣同士が重ならないよう広げた余白ともよく馴染む。
+  // 前提(親)→次(子)を直線でつなぐ(force-directed配置は同心円状ではないので、以前の
+  // 「輪に沿って弧を描く」折れ線は意味を持たない。非対称に枝分かれした配線そのものの
+  // 見た目を活かし、直線でシンプルに結ぶ)。親が居ない根(root)は中心(核)から結ぶ。
+  // reqAll で複数の前提を持つスキル(例: 全属性の極意が要る「弱点看破の徹底」)は、
+  // その関連を示すため前提のすべてに線を引く(主たる前提1本だけに絞らない)。線が
+  // 重なったり交差したりしても、関連がある、という見た目を優先する。
+  // from/to はノードを選んだ時にその前提・依存先の線だけを光らせる(highlight)ために使う
+  // ――非対称な配置だと線が入り組んでいて、前提がどれなのか目で追いにくいため。
   const links = [];
   SKILL_TREE.forEach((s) => {
-    const p = SKILL_LAYOUT.parentOf[s.id];
-    if (!p) return;
-    const a = SKILL_LAYOUT.pos[p], b = SKILL_LAYOUT.pos[s.id];
-    if (!a || !b) return;
-    const bendRad = (a.angle * Math.PI) / 180;
-    const bx = Math.cos(bendRad) * b.r, by = Math.sin(bendRad) * b.r;
-    const sweep = b.angle >= a.angle ? 1 : 0;
-    const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${bx.toFixed(1)} ${by.toFixed(1)} A ${b.r.toFixed(1)} ${b.r.toFixed(1)} 0 0 ${sweep} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    const reqs = SKILL_LAYOUT.allReqOf[s.id] || [];
+    const b = SKILL_LAYOUT.pos[s.id];
+    if (!b) return;
     const state = skills[s.id] ? "owned" : (!owned && skillPrereqsMet(s, skills) && skillUnlocked(s, meta) && shards >= s.cost ? "buyable" : "");
-    links.push({ id: s.id, d, state, color: SK_CAT_META[s.cat]?.color });
+    const color = SK_CAT_META[s.cat]?.color;
+    if (reqs.length === 0) {
+      // 根(前提なし)は中心(核)から結ぶ。
+      const d = `M 0 0 L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+      links.push({ id: s.id, d, state, color, from: "__hub__", to: s.id });
+      return;
+    }
+    reqs.forEach((reqId, i) => {
+      const a = SKILL_LAYOUT.pos[reqId];
+      if (!a) return;
+      const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+      // 主たる前提(1本目)以外は、関連を示す補助線として少し控えめに見せる。
+      links.push({ id: `${s.id}_${i}`, d, state, color, related: i > 0, from: reqId, to: s.id });
+    });
   });
-  const svgR = SKILL_LAYOUT.maxRadius + 50;
-
   const SelIcon = sel ? skillIconFor(sel) : null;
 
   return (
@@ -5581,19 +6738,28 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
       <div className="sd-fs-body sd-sktree-body" ref={viewportRef}>
         <div className="sd-sktree-viewport"
           onWheel={onWheel} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-          <div className="sd-sktree-canvas" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
-            <svg className="sd-sktree-lines" viewBox={`${-svgR} ${-svgR} ${svgR * 2} ${svgR * 2}`} preserveAspectRatio="xMidYMid meet">
+          <div className="sd-sktree-canvas" style={{
+            transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+            transition: panAnimating ? "transform .36s cubic-bezier(.22,.85,.3,1)" : "none",
+          }}>
+            <svg className="sd-sktree-lines">
               {links.map((l) => (
-                <path key={l.id} className={`sd-sktree-link ${l.state}`} d={l.d} style={{ "--cn": l.color }} />
+                <path key={l.id} className={`sd-sktree-link ${l.state} ${l.related ? "related" : ""}`} d={l.d} style={{ "--cn": l.color }} />
+              ))}
+              {/* 選んだスキルの前提(→自分)・依存先(自分→)だけを明るく太い線で上書きして
+                  目立たせる。入り組んだ配線の中でも、今どこと繋がっているかが一目で分かる
+                  ようにする(「前提のスキルが見えない」という指摘への対応)。 */}
+              {selId && links.filter((l) => l.from === selId || l.to === selId).map((l) => (
+                <path key={`hl-${l.id}`} className="sd-sktree-link highlight" d={l.d} />
               ))}
             </svg>
             {SKILL_CATS.map((c) => {
               const m = SK_CAT_META[c];
-              const r = (SKILL_LAYOUT.catMaxR[c] || SK_RING_BASE) + 34;
-              const ci = SKILL_CATS.indexOf(c);
-              const angle = -90 + (360 / SKILL_CATS.length) * ci;
-              const rad = (angle * Math.PI) / 180;
-              const x = Math.cos(rad) * r, y = Math.sin(rad) * r;
+              const centroid = SKILL_LAYOUT.catCentroid[c] || { x: 0, y: 0 };
+              // ラベルは系統ノード群の重心のさらに外側(中心から見て同じ向きの少し先)に
+              // 置き、ノード本体と重なりにくくする。
+              const cd = Math.max(1, Math.hypot(centroid.x, centroid.y));
+              const x = centroid.x * (1 + 30 / cd), y = centroid.y * (1 + 30 / cd);
               const Icon = m.icon;
               return (
                 <div key={c} className="sd-sktree-catlabel" style={{ left: `calc(50% + ${x}px)`, top: `calc(50% + ${y}px)`, color: m.color }}>
@@ -5609,17 +6775,55 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
               const b = !o && r && shards >= s.cost;
               const Icon = skillIconFor(s);
               const color = SK_CAT_META[s.cat]?.color;
+              // 名前ラベルは「親→自分(根は中心→自分)」の方向に沿って少し外側へ置く。
+              // 非対称な配置なので、固定の角度ではなく実際の配線の向きを使う。
+              const par = SKILL_LAYOUT.parentOf[s.id];
+              const pp = par ? SKILL_LAYOUT.pos[par] : { x: 0, y: 0 };
+              const ddx = p.x - pp.x, ddy = p.y - pp.y;
+              const dlen = Math.max(1, Math.hypot(ddx, ddy));
+              const lx = p.x + (ddx / dlen) * 22, ly = p.y + (ddy / dlen) * 22;
               return (
-                <button key={s.id} type="button"
-                  className={`sd-sktree-node ${o ? "owned" : b ? "buyable" : !r ? "locked" : ""} ${s.id === selId ? "sel" : ""}`}
-                  style={{ left: `calc(50% + ${p.x}px)`, top: `calc(50% + ${p.y}px)`, "--cn": color }}
-                  aria-label={s.name} data-skill={s.id}
-                  onClick={() => setSelId(s.id)}>
-                  <Icon size={17} />
+                <React.Fragment key={s.id}>
+                  <button type="button"
+                    className={`sd-sktree-node ${o ? "owned" : b ? "buyable" : !r ? "locked" : ""} ${s.id === selId ? "sel" : ""}`}
+                    style={{ left: `calc(50% + ${p.x}px)`, top: `calc(50% + ${p.y}px)`, "--cn": color }}
+                    aria-label={s.name} data-skill={s.id}
+                    onClick={() => setSelId(s.id)}>
+                    <Icon size={18} />
+                    {!o && r && (
+                      <span className={`sd-sktree-cost ${b ? "buyable" : ""}`}>{s.cost}</span>
+                    )}
+                    {/* 複数の前提(reqAll)があるロック中スキルは、いくつ満たしたかをバッジに出す
+                        (姉妹作ダンジョンローグの「何が足りないか分からない」対策を参考に追加。
+                        深海戦航はスキル名を隠す「???」演出が無いため、ネタバレの心配なく
+                        そのまま表示できる)。 */}
+                    {!o && !r && s.reqAll && s.reqAll.length > 1 && (
+                      <span className="sd-sktree-cost prereq">
+                        {s.reqAll.filter((id) => skills[id]).length}/{s.reqAll.length}
+                      </span>
+                    )}
+                  </button>
+                  <div className={`sd-sktree-label ${o ? "owned" : !r ? "locked" : ""}`}
+                    style={{ left: `calc(50% + ${lx}px)`, top: `calc(50% + ${ly}px)`, "--cn": color }}>
+                    {s.name}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+            <div className="sd-sktree-hub"><Waves size={18} /></div>
+          </div>
+          {/* カテゴリのクイックジャンプ(アイコンのみ)。タブバーは廃止済みなので、
+              代わりにこの小さなアイコン列でその系統の辺りまで画面を寄せられるようにする。 */}
+          <div className="sd-sktree-cats">
+            {SKILL_CATS.map((c) => {
+              const Icon = SK_CAT_META[c]?.icon;
+              return (
+                <button key={c} type="button" style={{ "--cn": SK_CAT_META[c]?.color }}
+                  aria-label={c} onClick={() => jumpToCat(c)}>
+                  <Icon size={14} />
                 </button>
               );
             })}
-            <div className="sd-sktree-hub"><Waves size={16} /></div>
           </div>
           <div className="sd-sktree-zoom">
             <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大">+</button>
@@ -5643,10 +6847,25 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
             <button className="sd-btn sm" onClick={() => setSelId(null)}><X size={13} /></button>
           </div>
           <div className="sk-desc">{sel.desc}</div>
-          {!revealed && (
-            <div className="sk-desc dim">
-              {!skillUnlocked(sel, meta) ? skillUnlockText(sel) : `前提: ${(sel.reqAll || [sel.req]).map((id) => SKILL_BY_ID[id]?.name).join(" + ")}`}
+          {/* 前提は習得済み・購入可能でも常に表示する(以前はロック中=未達成の時だけ
+              出ていたため、既に満たしたスキルの前提が何だったか分からなくなっていた)。
+              名前をタップすると、その前提スキルの位置まで画面を寄せて選択する
+              (非対称な配置だと前提スキルが画面外にあることがあるため)。 */}
+          {(sel.req || sel.reqAll) && (
+            <div className="sk-desc dim" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+              <span>前提:</span>
+              {skillPrereqList(sel, skills).map((p, i) => (
+                <React.Fragment key={p.id}>
+                  {i > 0 && <span>+</span>}
+                  <button type="button" className={`sk-prereq-btn ${p.owned ? "owned" : ""}`} onClick={() => jumpToSkill(p.id)}>
+                    {p.name}{p.owned ? "(習得済)" : "(未習得)"}
+                  </button>
+                </React.Fragment>
+              ))}
             </div>
+          )}
+          {!skillUnlocked(sel, meta) && (
+            <div className="sk-desc dim">{skillUnlockText(sel)}</div>
           )}
           <div className="sk-detail-actions">
             <div className={`sk-cost ${owned ? "owned" : ""}`} style={{ marginRight: "auto" }}>{owned ? "習得済み" : `${sel.cost} 片`}</div>
@@ -5706,7 +6925,7 @@ function SettingsOverlay({ meta, setMeta, tabBar }) {
     <div className="sd-fs-root sd-fs-meta">
       <div className="sd-fs-top">
         <h2>設 定</h2>
-        <div className="sd-sub" style={{ margin: "6px 0 0" }}>観測コンソール — 深海ダンジョン</div>
+        <div className="sd-sub" style={{ margin: "6px 0 0" }}>観測コンソール — 深海戦航</div>
       </div>
       <div className="sd-fs-body">
         <div className="sd-lab">音量</div>
@@ -5737,16 +6956,53 @@ function SettingsOverlay({ meta, setMeta, tabBar }) {
             {meta?.protectHeals ? "ON" : "OFF"}
           </button>
         </div>
-        <div className="sd-sub" style={{ margin: "4px 0 14px", fontSize: 10 }}>
-          設定は「これから拾う物」にだけ効きます(今持っている物のロックは変わりません)。
-          ロックされた物は収納画面で個別に「ロック」ボタンをもう一度押せば、その1点だけ解除できます。
+        <div className="sd-sub" style={{ margin: "4px 0 14px", fontSize: 12 }}>今持っている物には遡って効きません。</div>
+        <div className="sd-lab" style={{ marginTop: 6 }}>確認</div>
+        <div className="sd-toggle">
+          <span className="tl">拾い忘れの確認<br />
+            <span style={{ fontSize: 11.5, color: "var(--ink-dimmer)" }}>(戦利品が残ったまま進むとき)</span>
+          </span>
+          <button className={meta?.confirmLeaveDrops !== false ? "on" : ""}
+            onClick={() => setMeta((prev) => {
+              const m = { ...prev, confirmLeaveDrops: prev.confirmLeaveDrops === false };
+              saveMeta(m);
+              return m;
+            })}>
+            {meta?.confirmLeaveDrops !== false ? "ON" : "OFF"}
+          </button>
         </div>
+        <div className="sd-sub" style={{ margin: "4px 0 14px", fontSize: 12 }}>OFFなら確認なしで置いていきます。</div>
+        {DEBUG && (
+          <>
+            <div className="sd-lab" style={{ marginTop: 6 }}>🛠 デバッグ(この端末限定)</div>
+            <div className="sd-sub" style={{ margin: "4px 0 10px", fontSize: 12 }}>
+              本番の端末には表示されません。各ボタンは即時に保存されます。
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+              <button className="sd-btn sm" onClick={() => setMeta((prev) => {
+                const m = { ...prev, shards: (prev.shards || 0) + 9999 };
+                saveMeta(m);
+                return m;
+              })}>残響片 +9999</button>
+              <button className="sd-btn sm" onClick={() => setMeta((prev) => {
+                const m = { ...prev, roster: Object.keys(CREW_TYPES) };
+                saveMeta(m);
+                return m;
+              })}>クルー職を全8種、名簿に追加</button>
+              <button className="sd-btn sm" onClick={() => setMeta((prev) => {
+                const m = { ...prev, skills: Object.fromEntries(SKILL_TREE.map((s) => [s.id, true])) };
+                saveMeta(m);
+                return m;
+              })}>スキルを全て解放</button>
+            </div>
+          </>
+        )}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <button className="sd-btn sm" onClick={() => bridge("requestReview")}>このアプリを評価する</button>
           <button className="sd-btn sm" onClick={() => bridge("privacy", { action: "policy" })}>プライバシーポリシー</button>
           <button className="sd-btn sm" onClick={() => bridge("openURL", DEVELOPER_URL)}>他のアプリも見る</button>
         </div>
-        <div className="sd-sub" style={{ marginTop: 14, fontSize: 10, color: "var(--ink-dimmer)", lineHeight: 1.8 }}>
+        <div className="sd-sub" style={{ marginTop: 14, fontSize: 12, color: "var(--ink-dimmer)", lineHeight: 1.8 }}>
           進行データはこの端末に保存されます。アプリを削除すると失われます。
         </div>
       </div>
@@ -5772,7 +7028,7 @@ function HelpSection({ title, children }) {
 const HELP_TABS = [
   { id: "crew", label: "クルー職", icon: Anchor },
   { id: "battle", label: "戦闘", icon: Crosshair },
-  { id: "gear", label: "装備・強化", icon: Shield },
+  { id: "gear", label: "装備・鍛冶", icon: Shield },
   { id: "item", label: "アイテム", icon: Package },
   { id: "return", label: "帰還と継承", icon: Compass },
   { id: "dive", label: "潜航の進め方", icon: Waves },
@@ -5790,27 +7046,37 @@ function HelpOverlay({ tabBar }) {
         <h2>遊 び 方</h2>
         <div className="sd-sub" style={{ margin: "6px 0 0" }}>下のタブを切り替えて読みたい項目を選んでください。</div>
       </div>
-      <div className="sd-fs-body">
+      <div className="sd-fs-body sd-fs-body-precats">
         {helpTab === "crew" && (
-          <HelpSection title="クルー職ごとの効果(全8種)">
-            <div className="sd-sub" style={{ marginBottom: 10 }}>
-              クルーは職種ごとに使う属性・役割・技(スキル)が決まっています。出航編成で誰を連れて行くか選ぶ時の参考にしてください。
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {Object.entries(CREW_TYPES).map(([id, t]) => (
-                <div key={id} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "9px 12px", background: "rgba(6,14,24,.6)" }}>
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 700 }}>{t.label}</span>
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 9.5, color: "var(--ink-dimmer)" }}>{t.role} ・ {t.dmg}属性</span>
+          <>
+            <HelpSection title="出航編成はどう決まるか">
+              <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>・連れて行くクルーは<b style={{ color: "var(--ink)" }}>潜航開始時に名簿から無作為に選ばれます</b>(プレイヤーが手動で選ぶ方式ではありません)。名簿に登録されている職種が多いほど、毎回違う顔ぶれで出航することになります。</div>
+                <div>・名簿の母集団は、<b style={{ color: "var(--ink)" }}>常設の基本3職(銛撃手・医療士・観測士)</b>と、<b style={{ color: "var(--ink)" }}>潜航中の救難信号で見つけて加入させた職種</b>です(下記「救難信号」参照)。見つけた職種は以後ずっと名簿に残り、抽選対象になります。</div>
+                <div>・連れて行ける人数(編成枠)は既定3人で、スキルツリー「編成拡大I〜V」でひとりずつ最大8人まで広げられます。名簿の職種数が編成枠より少ない場合は、足りない分は<b style={{ color: "var(--ink)" }}>空席</b>のまま出航します(空席は潜航中に救難信号で見つけた人を迎え入れる枠として使えます)。</div>
+                <div>・結果が気に入らない時は、出航編成画面の「再抽選」ボタンで残響片{CREW_REROLL_COST}を払って選び直せます(回数制限はありませんが、残響片が足りないと押せません)。</div>
+              </div>
+            </HelpSection>
+            <HelpSection title="クルー職ごとの効果(全8種)">
+              <div className="sd-sub" style={{ marginBottom: 10 }}>
+                クルーは職種ごとに使う属性・役割・技(スキル)が決まっています。誰が出航に選ばれても活躍できるよう、全職種の役割を把握しておきましょう。
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {Object.entries(CREW_TYPES).map(([id, t]) => (
+                  <div key={id} style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "9px 12px", background: "rgba(6,14,24,.6)" }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{t.label}</span>
+                      <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)" }}>{t.role} ・ {t.dmg}属性</span>
+                    </div>
+                    <div className="sd-sub" style={{ margin: "4px 0 0" }}>{t.desc}</div>
+                    <div style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--amber)", marginTop: 4 }}>
+                      技: {t.skill.name}(再使用まで{t.skill.cd}ターン) — {t.skill.desc}
+                    </div>
                   </div>
-                  <div className="sd-sub" style={{ margin: "4px 0 0" }}>{t.desc}</div>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--amber)", marginTop: 4 }}>
-                    技: {t.skill.name}(再使用まで{t.skill.cd}ターン) — {t.skill.desc}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </HelpSection>
+                ))}
+              </div>
+            </HelpSection>
+          </>
         )}
 
         {helpTab === "battle" && (
@@ -5857,16 +7123,17 @@ function HelpOverlay({ tabBar }) {
                 <div>・<b style={{ color: "var(--ink)" }}>各レイヤー最初の戦闘の前</b>には必ず「準備」画面が挟まり、装備・収納を自由に開いて整えられます。</div>
                 <div>・残骸・補給・行商などの<b style={{ color: "var(--ink)" }}>イベントノード</b>でも、戦闘中でなければいつでも装備・収納を開けます。</div>
                 <div>・<b style={{ color: "var(--danger)" }}>戦闘中は消耗品のみ使用可能</b>で、装備の着脱・入れ替えはできません。戦う前に整えておいてください。</div>
-                <div>・装備には<b style={{ color: "var(--ink)" }}>耐圧服/増幅器(同じ1枠を取り合う)</b>と<b style={{ color: "var(--ink)" }}>武器(独立した別枠)</b>があり、両方同時に装備できます。武器だけを入れ替えたい時は、収納画面の「武器入れ替え」から専用のポップアップで2人をタップして交換できます。</div>
-                <div>・クルーカードを見た目のまま並び替えたり、装備一式(耐圧服/増幅器・武器の両方)をまとめて入れ替えたい時は、収納画面上部の「並び替え」「装備交換」アイコンでモードを選んでからドラッグ&ドロップしてください(モードを選んでいない間はドラッグしても何も起きません)。</div>
+                <div>・装備には<b style={{ color: "var(--ink)" }}>耐圧服/増幅器(同じ1枠を取り合う)</b>と<b style={{ color: "var(--ink)" }}>武器(独立した別枠)</b>があり、両方同時に装備できます。</div>
+                <div>・クルーカードを見た目のまま並び替えたり、装備一式(耐圧服/増幅器・武器の両方。片方だけ入れ替えたい時も使えます)をまとめて入れ替えたい時は、収納画面下部の「並び替え」「交換」アイコンでモードを選んでから、2人を順にタップするかドラッグ&ドロップしてください(モードを選んでいない間はタップ・ドラッグしても何も起きません)。</div>
+                <div>・瀕死のクルーから高HP装備を外す・弱い装備に入れ替えるなど、<b style={{ color: "var(--danger)" }}>その場で戦闘不能になってしまう変更は拒否されます</b>(「HPが足りないため…」と案内が出ます)。意図せず気絶させてしまう事故を防ぐための安全装置なので、先に回復してから整え直してください。</div>
               </div>
             </HelpSection>
-            <HelpSection title="強化(アーティファクトでクルーを永久に鍛える)">
+            <HelpSection title="鍛冶(素材で装備を永久に鍛える)">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div>・下部タブ「強化」を開くと、船のストレージに持ち帰った<b style={{ color: "var(--ink)" }}>アーティファクト(遺物)</b>を1つ選び、名簿の職種(全8種)に重ねて消費できます。</div>
-                <div>・アーティファクトのレア度が高いほど、1回で上がるレベルが大きくなります(☆の数だけレベルが上がる)。レベルは最大{CREW_LEVEL_MAX}まで、1レベルにつき最大HP・攻撃力が+{Math.round(CREW_LEVEL_BONUS_PER * 100)}%(上限で合計+{Math.round(CREW_LEVEL_MAX * CREW_LEVEL_BONUS_PER * 100)}%)されます。</div>
-                <div>・強化で上がったレベルはその職種(名簿)に永続で残り、以後どの潜航でその職種を連れて行っても引き継がれます。武器・防具は強化には使えません(戦闘装備のまま使ってください)。</div>
-                <div>・最大HPを底上げしたい場合は、強化ではなく下部タブ「スキル」の生存系スキル(耐圧殻など)を育ててください。ボスを倒すだけでは最大HPも継承枠も増えません。</div>
+                <div>・遺物は潜航中その場で使う力ですが、持ち帰る(帰還・全滅が確定する)と自動で<b style={{ color: "var(--ink)" }}>強化素材</b>という数へ変わります(レア度が高いほど多く変わる)。下部タブ「鍛冶」で<b style={{ color: "var(--ink)" }}>先に強化したい装備(武器・防具)を選び</b>、この強化素材や<b style={{ color: "var(--ink)" }}>回復キット等の消耗品</b>を複数まとめて選んで一度に消費できます(異層コア・標本・残響片そのものは対象外)。</div>
+                <div>・強化素材は1個、消耗品はレア度が高いほど(☆の数だけ)多くの量に換算されますが、<b style={{ color: "var(--ink)" }}>レベルが上がるほど次のレベルに必要な量そのものが増えていく</b>ため、上位レベルは1個では届かず複数の素材を束ねて使う必要があります。使った分が足りずレベルが上がらなかった場合も、その分の進捗は次に素材を使う時まで無駄にならず持ち越されます。レベルは最大{FORGE_LV_MAX}まで、1レベルにつき対象装備のHP・攻撃・防御が+{Math.round(FORGE_BONUS_PER * 100)}%(上限で合計+{Math.round(FORGE_LV_MAX * FORGE_BONUS_PER * 100)}%)されますが、最大まで鍛えるにはかなりの量の素材が必要で、何度も潜航を繰り返して少しずつ育てていく長期的な目標です。</div>
+                <div>・鍛冶で上がったレベルはその装備そのものに永続で残り、以後どの潜航に持ち出しても、誰が装備しても引き継がれます。</div>
+                <div>・クルーの編成は潜航開始時に名簿からランダムに決まり、個々のクルーが永続で強くなることはありません。最大HPを底上げしたい場合は、下部タブ「スキル」の生存系スキル(耐圧殻など)を育ててください。ボスを倒すだけでは最大HPも継承枠も増えません。</div>
               </div>
             </HelpSection>
           </>
@@ -5883,10 +7150,10 @@ function HelpOverlay({ tabBar }) {
                   <div key={id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 10px", background: "rgba(6,14,24,.5)", borderRadius: 8 }}>
                     <Icon assetId={c.asset} size={18} color="var(--cyan)" />
                     <div style={{ minWidth: 66, fontSize: 11, fontWeight: 700 }}>{c.label}</div>
-                    <span style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)", border: "1px solid var(--line-2)", borderRadius: 6, padding: "1px 6px", flexShrink: 0 }}>
+                    <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", border: "1px solid var(--line-2)", borderRadius: 6, padding: "1px 6px", flexShrink: 0 }}>
                       {ITEM_KIND_LABEL[c.kind] || c.kind}
                     </span>
-                    <div style={{ fontSize: 10.5, color: "var(--ink-dim)", flex: 1 }}>{c.desc}</div>
+                    <div style={{ fontSize: 12, color: "var(--ink-dim)", flex: 1 }}>{c.desc}</div>
                   </div>
                 ))}
               </div>
@@ -5918,38 +7185,77 @@ function HelpOverlay({ tabBar }) {
             <HelpSection title="帰還(自主的に潜航を切り上げる)">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・収納画面の「潜航をやめて母船へ戻る」を選ぶと、その時点で持っている物を確認したうえで<b style={{ color: "var(--cyan)" }}>帰還</b>できます。無理に深追いせず、成果を確定させて引き返す選択肢です。</div>
-                <div>・帰還すると、持ち帰り枠(下記)の上限まで装備・消耗品・遺物が船のストレージへ入り、以後いつでも使えます。船に戻った直後は専用の「帰還」画面で、何を持ち帰ったかを確認できます。</div>
+                <div>・帰還すると、持ち帰り枠(下記)の上限まで装備・消耗品・遺物が船のストレージへ入ります。装備・消耗品はそのまま次の潜航に持ち出せますが、<b style={{ color: "var(--ink)" }}>遺物は鍛冶の素材になります</b>(下記「船内ストレージとチェックポイント」参照)。船に戻った直後は専用の「帰還」画面で、何を持ち帰ったかを確認できます。</div>
                 <div>・帰還は全滅ではないので、ペナルティはありません。次の潜航も、それまでに突破した海域のチェックポイントから始まります。</div>
+                <div>・ただし、潜航開始時に無料で支給される救命キットなどは、その潜航限定の安全網です。使わずに残っていても船へは持ち帰れません。</div>
               </div>
             </HelpSection>
             <HelpSection title="全滅した場合">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・隊員全員が戦闘不能になると全滅です。持ち帰れる物は限られますが、<b style={{ color: "var(--ink)" }}>ロックした装備・遺物</b>が優先して選ばれます。</div>
                 <div>・ロック設定は「設定」タブでまとめて切り替えられます(レア以上/回復品を自動でロック)。ロックは拾った時点で効くだけで、既に持っている物には遡って効きません。</div>
-                <div>・広告視聴で復活できる場合があります(1日の残り回数まで)。</div>
+                <div>・全員が戦闘不能になった瞬間、広告を見れば隊を全快で復活させられる「復活オファー」画面が出ることがあります(1日の残り回数まで。使い切っていたり広告が読み込めない時はそのまま全滅になります)。</div>
+              </div>
+            </HelpSection>
+            <HelpSection title="広告でできること">
+              <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>・<b style={{ color: "var(--ink)" }}>復活</b>: 全滅直後の「復活オファー」画面で広告を見ると、隊を全快状態で復活させて戦闘を続けられます。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>物資を2倍</b>: 戦闘勝利後の戦利品に残響片(スキルツリーの通貨、ボス撃破時)や異層コア(継承枠+1、異常個体の捕獲時)が含まれていると、検出のポップアップが出ます。広告を見ると、追加の戦利品がもう1セット手に入ります。</div>
+                <div>・復活・2倍物資はそれぞれ独立して1日分の回数制限があります(復活6回・2倍物資5回)。回数は日付が変わるとリセットされます。</div>
               </div>
             </HelpSection>
             <HelpSection title="船内ストレージとチェックポイント">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・帰還・全滅で持ち帰った物は、種類を問わず<b style={{ color: "var(--ink)" }}>船内ストレージ</b>(下部タブ「倉庫」、既定50点)へまとめて入ります。上限はスキルツリー「船倉拡張」でさらに広げられます。</div>
-                <div>・潜航を始める時は、ストレージのうちスコアの高い物から自動で<b style={{ color: "var(--ink)" }}>装備・消耗品と遺物、それぞれ決まった枠数</b>だけが積み込まれます(タイトル・出航編成画面に表示される「ストレージ持出枠」「遺物枠」の数)。選ばれなかった残りはそのままストレージに残り、次の機会に持ち出せます。</div>
+                <div>・潜航を始める時は、出航編成画面でストレージの中身(装備・消耗品)をタップして今回持ち出す物を選べます(<b style={{ color: "var(--ink)" }}>決まった枠数</b>まで。「ストレージ持出枠」の数)。何も選び直さなければ、スコアの高い物から自動で選ばれた推奨の組み合わせのまま出航します。選ばれなかった残りはそのままストレージに残り、次の機会に持ち出せます。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>遺物はここに含まれません</b>。遺物は毎回の潜航で見つけた物をその場で装着する一回限りの力で、持ち帰る(帰還・全滅が確定する)と自動で<b style={{ color: "var(--ink)" }}>強化素材</b>(下部タブ「鍛冶」で装備を永久強化する数値)に変わります。倉庫に遺物そのものが並ぶことはありません。</div>
                 <div>・持出枠(装備・消耗品側)は<b style={{ color: "var(--ink)" }}>異層コア</b>(異常個体からのみ入手)を拾った時だけ永続的に+1されます。ボスを倒すだけでは増えません。</div>
                 <div>・海域の主(ボス)を初めて倒すと、その海域がチェックポイントになります。以後、帰還・全滅のどちらで中断しても、次はそのチェックポイントから再開できます。</div>
-                <div>・船の中(タイトル・帰還後)では、下部タブからいつでも「強化」「倉庫」「スキル」「図鑑」「設定」を開けます。潜航中もタブは常に固定表示されているので、深く潜る前にいつでも準備を整え直せます。</div>
+                <div>・船の中(タイトル・帰還後)では、下部タブからいつでも「鍛冶」「倉庫」「スキル」「図鑑」「設定」を開けます。潜航中もタブは常に固定表示されているので、深く潜る前にいつでも準備を整え直せます。</div>
               </div>
             </HelpSection>
           </>
         )}
 
         {helpTab === "dive" && (
-          <HelpSection title="潜航の進め方">
-            <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div>・深度は1〜100まであり、10進むごとに1つの海域(全10海域)を突破したことになります。</div>
-              <div>・1つの深度(レイヤー)は3つのノード(交戦 → イベントまたは交戦 → 交戦)からなり、各海域の最後(深度10・20…)は必ず主(ボス)です。</div>
-              <div>・遺物は隊全体にかかる常時効果、装備はクルー1人につき1つ(耐圧服/増幅器と武器は別枠)、消耗品は収納から使う一度きりの道具です。</div>
-              <div>・迷ったら、まずは装備を整え、弱点が分かっている敵から狙い、危なくなったら医療士で立て直す — の繰り返しでOKです。無理そうなら帰還して仕切り直しましょう。</div>
-            </div>
-          </HelpSection>
+          <>
+            <HelpSection title="深度と海域の構造">
+              <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>・深度は1〜100まであり、10進むごとに1つの海域(全10海域)を突破したことになります。</div>
+                <div>・1つの深度(レイヤー)は3つのノード(交戦 → 道中イベントまたは交戦 → 交戦)からなり、各海域の最後(深度10・20…)は必ず<b style={{ color: "var(--amber)" }}>主(ボス)</b>です。</div>
+                <div>・遺物は隊全体にかかる常時効果、装備はクルー1人につき1つ(耐圧服/増幅器と武器は別枠)、消耗品は収納から使う一度きりの道具です。</div>
+                <div>・迷ったら、まずは装備を整え、弱点が分かっている敵から狙い、危なくなったら医療士で立て直す — の繰り返しでOKです。無理そうなら帰還して仕切り直しましょう。</div>
+              </div>
+            </HelpSection>
+            <HelpSection title="道中で出会うイベント">
+              <div className="sd-sub" style={{ marginBottom: 10 }}>
+                交戦と交戦の間には、戦闘以外のイベントノードに立ち寄ることがあります。種類はランダムで、深く潜るほど多彩な場所に出会えます。
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {[
+                  { label: "残骸", desc: "「調査する」で装備・遺物・消耗品のいずれかが手に入り、高レアが出やすい地点です。遺物が出た時は救難信号と同じく3点の候補から1点だけ選んで持ち帰ります(残り2点は失われます)。" },
+                  { label: "補給", desc: "「隊を休ませる」で隊全体のHPを約45%回復し、戦闘不能者も復帰します(遺物「漂流の錨」でさらに回復量増加)。まれに消耗品もおまけで手に入ります。" },
+                  { label: "廃品回収", desc: "ロックしていない収納品を1つ選んで分解し、鉄屑に変えられます。鉄屑はこの潜航限定の資源で、全滅すると失われます(帰還時は持ち帰れません)。レアな品ほど多く戻ります。" },
+                  { label: "行商", desc: "廃品回収で貯めた鉄屑を使って、回復キットなどの消耗品と交換できます(スキル「行商の顔なじみ/信用」で割引)。" },
+                  { label: "関所", desc: "収納品(ロック中のものを除く)を1つ捧げると無傷で通過できます。何も捧げず強行突破すると、隊全員が被ダメージ(スキル「関所の心得」で軽減、戦闘不能にはなりません)。" },
+                  { label: "人魚", desc: "出会うと隊全体に一定ターンの攻撃力上昇の祝福がかかります(スキル「人魚との縁/誓約」で効果量・持続ターンが伸びます)。" },
+                  { label: "救難信号", desc: "3人の候補から1人だけ選んで隊に迎え入れられます。迎え入れた職種は名簿に永続登録され、以後の出航編成の抽選対象になります(名簿を増やす主な手段です)。出現率はスキル「救難感度I/II」で上がります。" },
+                ].map((n) => (
+                  <div key={n.label} style={{ display: "flex", gap: 10, padding: "7px 10px", background: "rgba(6,14,24,.5)", borderRadius: 8 }}>
+                    <div style={{ minWidth: 62, flexShrink: 0, fontSize: 11, fontWeight: 700, color: "var(--cyan)" }}>{n.label}</div>
+                    <div style={{ fontSize: 12, color: "var(--ink-dim)", lineHeight: 1.7 }}>{n.desc}</div>
+                  </div>
+                ))}
+              </div>
+            </HelpSection>
+            <HelpSection title="海域を選んで再挑戦">
+              <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>・タイトルの「海域を選んで再挑戦」から、クリア済みの海域なら何度でも最初から挑み直せます(持ち越し品があれば通常の潜航と同じく持ち込めます)。</div>
+                <div>・既にクリア済みの海域の主を倒しても、残響片などの報酬は初回撃破より少なくなります(周回だけで際限なく増やせないようにするためです)。最終海域(海域10)もクリア後は同じように再挑戦できます。</div>
+                <div>・中断中の潜航がある状態で「海域を選んで再挑戦」を押すと、先に帰還(持ち物をストレージへ運ぶ確認)を済ませてから海域選択に進みます。</div>
+              </div>
+            </HelpSection>
+          </>
         )}
       </div>
       {/* カテゴリタブ(スキルツリーと同じ横スクロール式)。本文の下、戻るボタンの上に置く
@@ -5971,69 +7277,185 @@ function HelpOverlay({ tabBar }) {
 }
 
 /* ============================================================
-   強化 ― 船のストレージに持ち帰ったアーティファクト(遺物)を消費して、名簿(type)を
-   永久強化する。強化した名簿は、以後どの潜航で連れて行っても(装備・消耗品とは別に)
-   基礎ステータスが底上げされた状態で登場する。
+   鍛冶 ― 強化素材(meta.forgeMaterial、遺物が帰還時に変換された数値)、または
+   回復キット等の消耗品を消費して、船のストレージにある装備(武器/防具)を永久強化する。
+   強化は装備そのものに刻まれるため、以後どの潜航に持ち出しても、誰が装備しても
+   効果が引き継がれる(旧「強化」=名簿の永続レベルを廃止し、クルーはダイブ毎の
+   ランダム編成へ転換したため、永続強化の対象を装備側に移した)。
+   2026-11-09: 「まずは武器を選んだ上で、複数強化も可能に」という要望を受け、
+   操作順を「素材を選ぶ→装備をタップ」から「装備を選ぶ→素材をまとめて選んで適用」へ
+   反転した。また forgeLevelCost により上位レベルほど必要素材量が増えるため、1回の
+   適用で複数の素材(強化素材+消耗品を混在させても良い)をまとめて消費できるようにした。
 ============================================================ */
-function ReinforceOverlay({ meta, onReinforce, tabBar }) {
-  const [selArtifactId, setSelArtifactId] = useState(null);
-  // 強化に使えるのはアーティファクト(遺物)のみ。武器・防具は戦闘装備のまま強化の対象外にする。
-  const artifacts = (meta?.carried || []).filter((x) => x.kind === "relic");
-  const roster = (meta?.roster || []).map((type) => {
-    if (!CREW_TYPES[type]) return null;
-    return { key: type, type };
-  }).filter(Boolean).sort((a, b) => crewLevelOf(meta?.crewLevels, b.type) - crewLevelOf(meta?.crewLevels, a.type) || a.type.localeCompare(b.type));
-  const selArtifact = artifacts.find((a) => a.id === selArtifactId) || null;
+function ForgeOverlay({ meta, onForge, tabBar }) {
+  const [selGearId, setSelGearId] = useState(null);
+  const [selFuelIds, setSelFuelIds] = useState([]); // 選んだ順。強化素材は最大1件だけ含む
+  const [lastResult, setLastResult] = useState(null); // 直前の適用結果(LVが変わった表記用)
+  const carried = meta?.carried || [];
+  const material = meta?.forgeMaterial || 0;
+  // 強化素材(遺物が帰還時に変換された数値)を、通常のアイテム燃料と同じ一覧・同じ
+  // 選択操作で扱えるよう、疑似アイテムとして fuels の先頭に混ぜる。選ぶとその時点の
+  // 手持ち全部をまとめて1回の適用に投入する(数量を細かく指定する手間を避けるため)。
+  const materialPseudo = material > 0
+    ? { id: FORGE_MATERIAL_ID, kind: "material", name: "強化素材", asset: "shard", rarity: "std", desc: `手持ち ${material} 個。選ぶと手持ち全部をまとめて使います。` }
+    : null;
+  const fuels = [...(materialPseudo ? [materialPseudo] : []), ...carried.filter(isForgeFuel)];
+  const gearList = carried.filter((x) => x.kind === "gear")
+    .sort((a, b) => (b.forgeLv || 0) - (a.forgeLv || 0) || rarityIdx(b.rarity) - rarityIdx(a.rarity));
+  const selGear = gearList.find((g) => g.id === selGearId) || null;
+  const selMaxed = (selGear?.forgeLv || 0) >= FORGE_LV_MAX;
+  const fuelUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? material : rarityIdx(fuel.rarity) + 1;
+  // 選択順を保ったまま、まだ実在する素材だけに絞る(連打等で消えた物を弾く)
+  const selectedFuels = selFuelIds.map((id) => fuels.find((f) => f.id === id)).filter(Boolean);
+
+  const pickGear = (id) => { setSelGearId((cur) => (cur === id ? null : id)); setSelFuelIds([]); setLastResult(null); };
+  const toggleFuel = (id) => { setSelFuelIds((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]); setLastResult(null); };
+
+  // プレビュー: 実際の適用(forgeGear)と全く同じ simulateForge を通すことで、
+  // 「見えている結果」と「実際に適用される結果」が必ず一致するようにする。
+  const preview = selGear && !selMaxed && selectedFuels.length > 0
+    ? simulateForge(selGear.forgeLv || 0, selGear.forgeProgress || 0, selectedFuels.map(fuelUnit))
+    : null;
+  const unusedCount = preview ? selectedFuels.length - preview.consumedCount : 0;
+
+  const apply = () => {
+    if (!selGear || !preview || preview.consumedCount === 0) return;
+    // 2026-11-10: 「何を使用したかはあまり重要でないので非表示で」という要望を受け、
+    // 結果表示から使用素材の内訳(旧usedLabel)を削除した。Lvの変化だけ分かれば十分。
+    setLastResult({ gearName: selGear.name, from: selGear.forgeLv || 0, to: preview.lv });
+    onForge(selGear.id, selFuelIds);
+    setSelFuelIds([]);
+  };
 
   return (
     <div className="sd-fs-root sd-fs-meta">
       <div className="sd-fs-top">
-        <h2>強 化</h2>
+        <h2>鍛 冶</h2>
         <div className="sd-sub" style={{ margin: "6px 0 0" }}>
-          船のストレージに持ち帰ったアーティファクト(遺物)を選び、強化したい名簿をタップすると
-          重ねて消費し永久強化します(レア度が高いほどレベルの伸びが大きい)。
+          強化したい装備を選び、使う素材をまとめて選んでから適用します。レベルが上がるほど
+          次のレベルに必要な素材の量も増えていきます。
         </div>
       </div>
       <div className="sd-fs-body">
-        <div className="sd-lab">ストレージのアーティファクト({artifacts.length})</div>
-        {artifacts.length === 0 ? (
-          <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>
-            強化に使えるアーティファクトがありません。潜航で遺物を見つけて船まで持ち帰ってください。
-          </div>
-        ) : (
-          <div className="sd-grid" style={{ marginBottom: 14 }}>
-            {artifacts.map((a) => (
-              <Cell key={a.id} item={a} on={selArtifactId === a.id} onClick={() => setSelArtifactId((id) => id === a.id ? null : a.id)}
-                actionLabel={selArtifactId === a.id ? "✓ 選択中" : `選ぶ(+${rarityIdx(a.rarity) + 1}Lv分)`} />
-            ))}
-          </div>
+        {/* 2026-11-10: 「まず正方形くらいの小さいタイルでLvだけ分かる一覧を出し、選んだら
+            素材の一覧に切り替わるようにしてほしい」という要望を受け、未選択時は装備を
+            小さい正方形タイル(.sd-forge-tile、アイコン+名前+Lv+簡易バーのみ)の一覧に、
+            選択後はその一覧を帯1本(詳しい上乗せ内訳つき)に畳んで素材選びへ進むようにした。 */}
+        {!selGear && (
+          <>
+            <div className="sd-lab">ストレージの装備({gearList.length})</div>
+            {gearList.length === 0 ? (
+              <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>
+                強化できる装備がありません。潜航で見つけた武器・防具を船まで持ち帰ってください。
+              </div>
+            ) : (
+              <div className="sd-forge-grid">
+                {gearList.map((g) => {
+                  const level = g.forgeLv || 0;
+                  const maxed = level >= FORGE_LV_MAX;
+                  return (
+                    <button key={g.id} className="sd-forge-tile" onClick={() => pickGear(g.id)}>
+                      <Icon assetId={g.asset} size={36} color={maxed ? "var(--ink-dimmer)" : "var(--cyan)"} />
+                      <div className="ft-nm">{g.name}</div>
+                      <div className={`ft-lv ${maxed ? "maxed" : ""}`}>{maxed ? "上限" : `Lv ${level}/${FORGE_LV_MAX}`}</div>
+                      <div className="ft-bar"><i style={{ width: `${(level / FORGE_LV_MAX) * 100}%` }} /></div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
-        <div className="sd-lab">名簿({roster.length})</div>
-        {!selArtifact && artifacts.length > 0 && (
-          <div className="sd-sub" style={{ color: "var(--amber)", margin: "4px 0 8px" }}>先に強化に使うアーティファクトを選んでください。</div>
-        )}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {roster.map((r) => {
-            const level = crewLevelOf(meta?.crewLevels, r.type);
-            const name = CREW_NAMES[r.type]?.[0] || CREW_TYPES[r.type].label;
-            return (
-              <div key={r.key} style={{ display: "flex", alignItems: "center", gap: 10, border: "1px solid var(--line)", borderRadius: 12, padding: "8px 10px", background: "rgba(6,14,24,.6)" }}>
-                <Icon assetId={`${CREW_TYPES[r.type].asset}_shallow`} size={34} color="var(--cyan)" />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</div>
-                  <div style={{ fontFamily: "var(--mono)", fontSize: 9, color: "var(--ink-dimmer)" }}>{CREW_TYPES[r.type].label} ・ Lv {level}/{CREW_LEVEL_MAX}</div>
-                  <div className={`sd-cr-bar`} style={{ maxWidth: "none", marginTop: 4 }}><i style={{ width: `${(level / CREW_LEVEL_MAX) * 100}%`, background: "var(--amber)" }} /></div>
+        {selGear && (() => {
+          // 鍛冶によって今どれだけ底上げされているか(base=鍛冶前の素の値との差分)を
+          // 常に表示する。「鍛冶レベルは分かるが、どれくらい強くなったか分からない」
+          // という指摘への対応。
+          const level = selGear.forgeLv || 0;
+          const base = gearForgeBase(selGear);
+          const bonusParts = [
+            selGear.hp - base.hp ? `HP+${selGear.hp - base.hp}` : null,
+            selGear.atk - base.atk ? `攻+${selGear.atk - base.atk}` : null,
+            selGear.def - base.def ? `防+${selGear.def - base.def}` : null,
+          ].filter(Boolean);
+          return (
+            <button onClick={() => pickGear(selGear.id)} style={{
+              display: "flex", alignItems: "center", gap: 10, textAlign: "left", cursor: "pointer", width: "100%",
+              border: "1px solid var(--line-2)", borderRadius: 12, padding: "8px 10px",
+              background: "rgba(6,14,24,.6)", marginBottom: 12,
+            }}>
+              <Icon assetId={selGear.asset} size={34} color="var(--cyan)" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selGear.name}</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)" }}>{GEAR_TYPES[selGear.slot].label} ・ 鍛冶Lv {level}/{FORGE_LV_MAX}</div>
+                <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ok)", marginTop: 2 }}>
+                  鍛冶の上乗せ: {bonusParts.length > 0 ? bonusParts.join(" ") : "まだ無し"}
                 </div>
-                <button className="sd-btn sm" disabled={!selArtifact}
-                  onClick={() => { if (selArtifact) { onReinforce(r.key, selArtifact.id); setSelArtifactId(null); } }}>
-                  Lv {level} → {selArtifact ? Math.min(CREW_LEVEL_MAX, level + rarityIdx(selArtifact.rarity) + 1) : level}
-                </button>
               </div>
-            );
-          })}
-        </div>
+              <span style={{ fontFamily: "var(--mono)", fontSize: 11, flexShrink: 0, color: "var(--ink-dim)" }}>← 選び直す</span>
+            </button>
+          );
+        })()}
+
+        {selGear && selMaxed && (
+          <div className="sd-note">{selGear.name} は鍛冶Lvが上限({FORGE_LV_MAX})に達しています。</div>
+        )}
+
+        {selGear && !selMaxed && (
+          <>
+            <div className="sd-lab">使う素材をまとめて選ぶ({fuels.length})</div>
+            {fuels.length === 0 ? (
+              <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>
+                鍛冶に使える素材がありません。潜航で遺物や消耗品を見つけて船まで持ち帰ってください。
+              </div>
+            ) : (
+              // 2026-11-10: 「肥やしにするアイテムも全部アイコンだけでいい」という要望を受け、
+              // 名前・説明文つきのCellから、アイコン+使用量バッジだけの小さいタイルに変更した。
+              <div className="sd-forge-fuel-grid">
+                {fuels.map((a) => {
+                  const on = selFuelIds.includes(a.id);
+                  const r = rarityOf(a.rarity);
+                  return (
+                    <button key={a.id} className={`sd-forge-fuel-tile ${on ? "on" : ""}`}
+                      aria-label={a.id === FORGE_MATERIAL_ID ? `強化素材(手持ち${material})` : a.name}
+                      onClick={() => toggleFuel(a.id)}>
+                      <Icon assetId={a.asset} size={30} color={r.color} />
+                      <span className="ff-badge">{on ? "✓" : `+${fuelUnit(a)}`}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {preview && (
+              <div className="sd-note" style={{ marginBottom: 10 }}>
+                {preview.levelsGained > 0
+                  ? `鍛冶Lvが ${selGear.forgeLv || 0} → ${preview.lv} になります(次のLvまで ${preview.lv >= FORGE_LV_MAX ? 0 : preview.progress}/${preview.lv >= FORGE_LV_MAX ? 0 : forgeLevelCost(preview.lv)})。`
+                  : `まだ1レベルに届きません(進捗 ${preview.progress}/${forgeLevelCost(selGear.forgeLv || 0)})。`}
+                {unusedCount > 0 && (
+                  <><br /><span style={{ color: "var(--ink-dimmer)" }}>上限に達するため、選んだうち{unusedCount}個は使われません。</span></>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {lastResult && (
+          <div className="sd-note" style={{ marginTop: 10, color: "var(--ok)" }}>
+            {lastResult.gearName}の鍛冶Lvが {lastResult.from} → {lastResult.to} になった。
+          </div>
+        )}
       </div>
+      {/* 2026-11-10: 「まとめて使うのような最終的に押すボタンはスクロール外で固定に」という
+          要望を受け、スクロールする.sd-fs-bodyの外(タブバーの直前)に固定で置くようにした。 */}
+      {selGear && !selMaxed && (
+        <div className="sd-fs-actions" style={{ gridTemplateColumns: "1fr" }}>
+          <button className="sd-btn pri" style={{ width: "100%" }}
+            disabled={!preview || preview.consumedCount === 0} onClick={apply}>
+            まとめて使う
+          </button>
+        </div>
+      )}
       {tabBar}
     </div>
   );
@@ -6042,85 +7464,143 @@ function ReinforceOverlay({ meta, onReinforce, tabBar }) {
 /* ============================================================
    倉庫 ― 船内ストレージ(meta.carried)の中身を一覧で確認する画面。
    種類を問わない共通プールで、上限(storageN、既定50・スキルで拡張)まで貯められる。
-   潜航開始時にはこのうちスコアの高い物から carryN/relicN 件だけが自動で積み込まれる
-   (積まれなかった残りはそのままここに残る)。空きを作りたい時はここから個別に捨てられる。
+   潜航開始時にはこのうち装備・消耗品がスコアの高い物から carryN 件だけ自動で積み込まれる
+   (積まれなかった残りはそのままここに残る)。遺物はそもそもここに並ばない —
+   帰還・全滅が確定した瞬間に、自動で下部タブ「鍛冶」の強化素材(meta.forgeMaterial、
+   数値)へ変換される(固定の編成にならないよう、潜航中に見つけた物をその場で使う
+   一回限りの力にしてある)。空きを作りたい時はここから個別に捨てられる。
 ============================================================ */
 function StorageOverlay({ meta, storageN, onDiscard, tabBar }) {
   const items = meta?.carried || [];
+  // 2026-11-11: 「倉庫の削除は確認をつけて。基本捨てることはない」という要望を受け、
+  // タップ即削除から確認ダイアログ経由に変更した(倉庫は持ち帰った物の長期保管場所で、
+  // 装備・収納内の消耗品などと違い、普段の潜航中に気軽に捨てる物ではないため)。
+  const [confirmId, setConfirmId] = useState(null);
+  const confirmItem = confirmId ? items.find((x) => x.id === confirmId) : null;
   return (
     <div className="sd-fs-root sd-fs-meta">
       <div className="sd-fs-top">
         <h2>倉 庫</h2>
-        <div className="sd-sub" style={{ margin: "6px 0 0" }}>
-          船に持ち帰った物の一覧です({items.length}/{storageN})。潜航を始めると、この中からスコアの高い物が優先して積み込まれます。
-        </div>
+        <div className="sd-sub" style={{ margin: "6px 0 0" }}>持ち帰った物 {items.length}/{storageN}</div>
       </div>
       <div className="sd-fs-body">
         {items.length === 0 ? (
-          <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>
-            倉庫は空です。潜航から帰還・生還すると、持ち帰った物がここに積まれます。
-          </div>
+          <div className="sd-sub" style={{ color: "var(--ink-dimmer)", padding: "6px 0 14px" }}>倉庫は空です。</div>
         ) : (
           <div className="sd-grid">
             {items.map((it) => (
-              <Cell key={it.id} item={it} onClick={() => onDiscard(it.id)} actionLabel="タップで捨てる" />
+              <Cell key={it.id} item={it} onClick={() => setConfirmId(it.id)} actionLabel="タップで捨てる" />
             ))}
           </div>
         )}
       </div>
       {tabBar}
+      {confirmItem && (
+        <div className="sd-ov top" onClick={() => setConfirmId(null)}>
+          <div className="sd-ov-inner">
+            <div className="sd-sheet" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+              <h2>本当に捨てますか?</h2>
+              <div className="sd-sub" style={{ margin: "8px 0 12px" }}>
+                <b style={{ color: "var(--ink)" }}>{confirmItem.name}</b> を倉庫から削除します。元には戻せません。
+              </div>
+              <div className="sd-rows">
+                <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={() => setConfirmId(null)}>やめる</button>
+                <button className="sd-btn pri" style={{ background: "var(--danger)", borderColor: "var(--danger)" }}
+                  onClick={() => { onDiscard(confirmItem.id); setConfirmId(null); }}>
+                  捨てる
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-/* ------------------------------------------------------------
-   出航編成 — 名簿から3人を選ぶ(収集の見せ場)
-   名簿は「職種」のみ(全8種)で永続。レアリティでは名簿を水増ししない
-   (実際の絵は職種ごとに1種類しか無いため)。強さは meta.crewLevels の育成で決まる。
------------------------------------------------------------- */
-function CrewSelect({ meta, onStart, onBack, pendingZone }) {
-  // 名簿の見た目(海域帯)は「これまでの最深到達」に合わせる。ステータスは常に depth=1 基準で不変。
+// ダイブ開始時のランダム編成抽選。名簿(救難信号で見つけた職種+常設の基本3職)から、
+// 重複なく最大partyN人を無作為に選ぶ。名簿がpartyN未満なら空席のまま返す
+// (空席は潜航中の救難信号での勧誘先として機能する。recruit() 参照)。
+function pickRandomCrew(meta, partyN) {
   const previewBand = gearBandOf(Math.max(1, (Math.min(meta.checkpoint || 1, 10) - 1) * 10));
-  const roster = useMemo(() => {
-    const types = (meta.roster || []).slice();
-    const base = ["harpoon", "medic", "scanner"];
-    for (const b of base) if (!types.includes(b)) types.push(b);
-    return types.map((type) => {
-      if (!CREW_TYPES[type]) return null;
-      const c = makeCrew(1, { type, crewLevels: meta.crewLevels });
-      return { ...c, band: previewBand, asset: `${CREW_TYPES[type].asset}_${previewBand}` };
-    }).filter(Boolean).sort((a, b) => (b.level || 0) - (a.level || 0) || a.type.localeCompare(b.type));
-  }, [meta.roster, meta.crewLevels, previewBand]);
+  const types = (meta.roster || []).slice();
+  for (const b of ["harpoon", "medic", "scanner"]) if (!types.includes(b)) types.push(b);
+  const pool = types.filter((t) => CREW_TYPES[t]);
+  const shuffled = pool.slice();
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, partyN).map((type) => {
+    const c = makeCrew(1, { type });
+    return { ...c, band: previewBand, asset: `${CREW_TYPES[type].asset}_${previewBand}` };
+  });
+}
 
+/* ------------------------------------------------------------
+   出航編成 — 名簿から潜航メンバーをランダム抽選する(ローグライク化によりプレイヤーの
+   手動選択を廃止)。名簿は「職種」のみ(全8種)で永続。レアリティでは名簿を水増ししない
+   (実際の絵は職種ごとに1種類しか無いため)。残響片を払って再抽選できる。
+------------------------------------------------------------ */
+function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
   const structC = skillStructural(meta.skills);
   const relicN = Math.max(meta.relicSlots || 1, structC.relicFloor);
   const carryN = (meta.carrySlots || 1) + structC.carryBonus;
   const partyN = partyCap(meta.skills);
-
-  const [sel, setSel] = useState([]);
-  const toggle = (c) => setSel((s) =>
-    s.includes(c.id) ? s.filter((x) => x !== c.id) : s.length < partyN ? [...s, c.id] : s);
-  const chosen = roster.filter((c) => sel.includes(c.id));
   const totalKinds = Object.keys(CREW_TYPES).length;
-  // 役割の偏りを警告
-  const roles = chosen.map((c) => CREW_TYPES[c.type].role);
-  const noHeal = chosen.length === partyN && !chosen.some((c) => c.type === "medic");
+
+  const [crew, setCrew] = useState(() => pickRandomCrew(meta, partyN));
+  const canReroll = (meta.shards || 0) >= CREW_REROLL_COST;
+  const reroll = () => {
+    if (!canReroll) return;
+    setMeta((prev) => {
+      const m2 = { ...prev, shards: (prev.shards || 0) - CREW_REROLL_COST };
+      saveMeta(m2);
+      return m2;
+    });
+    setCrew(pickRandomCrew(meta, partyN));
+  };
+
+  const noHeal = crew.length === partyN && !crew.some((c) => c.type === "medic");
+
+  // 船内ストレージから今回持ち出す物をプレイヤーが選べるようにする(装備・消耗品の
+  // carryN 点までの枠)。遺物はここに含まない — 潜航開始時には持ち出せず、潜航中に
+  // 見つけた物だけをその場で relicN 件まで装着できる(持ち帰った遺物は鍛冶の素材になる。
+  // 「お気に入りの遺物を毎回同じ編成で持ち出す」固定化を避けるための仕様)。
+  // 初期値はスコアの高い順の推奨選択。
+  const storagePool = (meta.carried || []).filter((x) => x.kind !== "relic");
+  const recommend = () => recommendCarry({ crew: [], bag: storagePool }, carryN);
+  const [carryPick, setCarryPick] = useState(recommend);
+  const [peekId, setPeekId] = useState(null);
+  const toggleCarry = (it) => {
+    setPeekId(it.id);
+    setCarryPick((p) => {
+      if (p.includes(it.id)) return p.filter((x) => x !== it.id);
+      return p.length < carryN ? [...p, it.id] : p;
+    });
+  };
+  const carryPickCount = carryPick.length;
+  const peekItem = peekId ? storagePool.find((it) => it.id === peekId) : null;
 
   return (
     <div className="sd-root sd-root-dive">
       <style>{CSS}</style>
       <Backdrop depth={1} />
       <div className="sd-scan" /><div className="sd-vig" />
+      {/* 下部タブバー(HomeTabBar)は常時表示されるため、そのぶんの余白を確保する
+          (sd-stage-no-tabbarは付けない。以前は付けていたが、タブバー自体はこの画面でも
+          表示されるようになっており、付けたままだと「この編成で潜航する」ボタンが
+          タブバーの裏に隠れて押せなくなる実バグがあった)。 */}
       <div className="sd-stage">
         <div className="sd-tele">
           <span className="sd-zone">CREW MANIFEST</span>
           <span className="sd-sep" />
           <span>名簿 {(meta.roster || []).length} / {totalKinds} 種</span>
           <span className="sd-sep" />
-          <span>遺物枠 {relicN}</span>
+          <span>遺物枠(潜航中) {relicN}</span>
           <span className="sd-sep" />
           <span>ストレージ持出枠 {carryN}</span>
-          <span style={{ marginLeft: "auto", color: "var(--amber)" }}>選択 {sel.length}/{partyN}</span>
+          <span style={{ marginLeft: "auto", color: "var(--amber)" }}>編成 {crew.length}/{partyN}</span>
         </div>
 
         {/* 名簿が多くなっても、下部の決定ボタンは常に画面内に固定表示する
@@ -6131,38 +7611,68 @@ function CrewSelect({ meta, onStart, onBack, pendingZone }) {
               {pendingZone != null ? `海域 ${pendingZone + 1}「${ZONES[pendingZone].name}」へ再挑戦` : "出 航 編 成"}
             </div>
             <div style={{ fontSize: 11.5, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.85 }}>
-              潜航に連れて行く最大{partyN}人を選んでください。救難信号で見つけた人物は名簿に永続記録され、以後いつでも編成できます。<br />
-              <span style={{ color: "var(--ink-dimmer)" }}>高レアの生存者ほど出現率は低く設定されています(固有 UR は約0.6%)。</span>
+              残響片{CREW_REROLL_COST}で編成を再抽選できます。
             </div>
           </div>
 
           {pendingZone != null && (
             <div style={{ margin: "4px 0 10px", padding: "8px 12px", border: "1px solid rgba(255,210,127,.35)", background: "rgba(255,210,127,.06)" }}>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--amber)", letterSpacing: ".1em" }}>再挑戦モード</div>
-              <div style={{ fontSize: 11, color: "var(--ink-dim)", marginTop: 4, lineHeight: 1.75 }}>
-                この海域のチェックポイントから開始します。持ち越しアイテムがあれば通常の潜航と同じく持ち込めます。
-              </div>
+              <div style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--amber)", letterSpacing: ".1em" }}>再挑戦モード</div>
             </div>
           )}
 
-          {(meta.carried || []).length > 0 && (
-            <div style={{ margin: "4px 0 10px", padding: "8px 12px", border: "1px solid var(--line)", background: "var(--hull)" }}>
-              <div className="sd-lab" style={{ margin: "0 0 6px" }}>船内ストレージ({meta.carried.length}点)</div>
-              <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--cyan)" }}>
-                {meta.carried.map((c) => c.name).join(" · ")}
+          {storagePool.length > 0 && (
+            <div style={{ margin: "4px 0 10px" }}>
+              <div className="sd-lab" style={{ margin: "0 0 6px", display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ flex: 1 }}>船内ストレージから持ち込む(タップで選択)</span>
+                <button className="sd-btn sm" style={{ padding: "3px 10px", fontSize: 11.5 }}
+                  onClick={() => { setCarryPick(recommend()); setPeekId(null); }}>推奨で選び直す</button>
               </div>
-              <div className="sd-sub" style={{ marginTop: 6, fontSize: 10 }}>
-                このうちスコアの高い物から、潜航1回分の枠(装備・消耗品 {carryN}点 ＋ 遺物 {relicN}点)まで自動で積み込まれます。全体の中身は下部タブ「倉庫」でいつでも確認できます。
+              <div className="sd-sub" style={{ marginBottom: 8, fontSize: 12 }}>
+                装備・消耗品 <span style={{ color: carryPickCount >= carryN ? "var(--amber)" : "var(--ink-dim)" }}>{carryPickCount}/{carryN}</span>
+                まで選べます。選ばれなかった物はそのままストレージに残ります(下部タブ「倉庫」でいつでも確認できます)。<br />
+                <span style={{ color: "var(--ink-dimmer)" }}>遺物はここから持ち出せません。潜航中に見つけた物だけをその場で装着でき(遺物枠{relicN})、持ち帰った遺物は鍛冶の素材になります。</span>
               </div>
+              <div className="sd-review-icons">
+                {storagePool.map((it) => {
+                  const r = rarityOf(it.rarity);
+                  const picked = carryPick.includes(it.id);
+                  return (
+                    <button key={it.id} type="button"
+                      className={`sd-review-icon ${picked ? "on" : ""} ${peekId === it.id ? "sel" : ""}`}
+                      style={{ "--rc": r.color }} aria-label={it.name}
+                      onClick={() => toggleCarry(it)}>
+                      <Icon assetId={it.asset} size={26} color={picked ? r.color : "var(--ink-dim)"} />
+                      {picked && <span className="chk">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              {peekItem && (
+                <div className="sd-review-peek">
+                  <Icon assetId={peekItem.asset} size={28} color={rarityOf(peekItem.rarity).color} />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="nm">{peekItem.name}</div>
+                    <div className="mt">{itemMetaText(peekItem)}</div>
+                  </div>
+                  <span className="pk" style={{ color: carryPick.includes(peekItem.id) ? "var(--ok)" : "var(--ink-dimmer)" }}>
+                    {carryPick.includes(peekItem.id) ? "✓ 持ち込む" : "持ち込まない"}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
-          <div className="sd-lab">名簿(タップで選択)</div>
+          <div className="sd-lab">今回の編成(ランダム)</div>
           <div className="sd-grid" style={{ paddingBottom: 12 }}>
-            {roster.map((c) => (
-              <Cell key={c.id} item={c} on={sel.includes(c.id)} onClick={() => toggle(c)}
-                sub={`${CREW_TYPES[c.type].skill.name}: ${CREW_TYPES[c.type].skill.tag}`}
-                actionLabel={sel.includes(c.id) ? "✓ 編成中" : "編成に加える"} />
+            {crew.map((c) => (
+              <Cell key={c.id} item={c} on
+                sub={`${CREW_TYPES[c.type].skill.name}: ${CREW_TYPES[c.type].skill.tag}`} />
+            ))}
+            {Array.from({ length: Math.max(0, partyN - crew.length) }).map((_, i) => (
+              <div key={`empty${i}`} className="sd-cell" style={{ display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", opacity: .4, fontSize: 12, color: "var(--ink-dimmer)", minHeight: 96 }}>
+                空席<br />(救難信号で加入)
+              </div>
             ))}
           </div>
 
@@ -6175,11 +7685,12 @@ function CrewSelect({ meta, onStart, onBack, pendingZone }) {
 
         <div className="sd-fixed-footer">
           <div className="sd-rows" style={{ margin: 0 }}>
-            <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={onBack}>← 戻る</button>
-            <button className="sd-btn sm" onClick={() => setSel(roster.slice(0, partyN).map((c) => c.id))}>推奨編成</button>
-            <button className="sd-btn pri" disabled={sel.length === 0}
-              onClick={() => onStart(chosen, pendingZone)}>
-              {sel.length === 0 ? "1人以上選んでください" : `${sel.length}人で潜航する ↓`}
+            <button className="sd-btn sm" disabled={!canReroll} onClick={reroll}>
+              <Repeat size={13} style={{ verticalAlign: -2, marginRight: 4 }} />再抽選({CREW_REROLL_COST})
+            </button>
+            <button className="sd-btn pri" disabled={crew.length === 0}
+              onClick={() => onStart(crew, pendingZone, carryPick)}>
+              {crew.length === 0 ? "名簿が空です" : "この編成で潜航する ↓"}
             </button>
           </div>
         </div>

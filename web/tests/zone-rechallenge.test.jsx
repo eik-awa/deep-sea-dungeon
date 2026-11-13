@@ -22,10 +22,7 @@ describe("海域再挑戦", () => {
 
     expect(container.textContent).toContain("再挑戦モード");
 
-    const recBtn = byExactText(container, "推奨編成");
-    click(recBtn);
-    await flush();
-    const diveBtn = byContainsText(container, "人で潜航する", "button");
+    const diveBtn = byContainsText(container, "編成で潜航する", "button");
     click(diveBtn);
     await flush(200);
 
@@ -41,9 +38,7 @@ describe("海域再挑戦", () => {
     await flush();
     click(byContainsText(container, "海域 2", "button"));
     await flush();
-    click(byExactText(container, "推奨編成"));
-    await flush();
-    click(byContainsText(container, "人で潜航する", "button"));
+    click(byContainsText(container, "編成で潜航する", "button"));
     await flush(200);
 
     const g = readGame();

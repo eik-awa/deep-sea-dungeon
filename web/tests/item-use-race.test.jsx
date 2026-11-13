@@ -4,7 +4,7 @@
 // 計算し、後勝ちの setG が片方の効果(CD解除・冷却剤の被ダメ軽減)とその収納からの削除を
 // 丸ごと打ち消してしまう(片方は「使った」演出だけで実際には収納に残ったまま)。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, raceClicks, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, raceClicks, flush, readGame, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("消耗品の同時使用", () => {
   it("異なる2つの消耗品(予備電池・冷却剤)をほぼ同時に使っても、両方の効果が適用される", async () => {
@@ -16,6 +16,8 @@ describe("消耗品の同時使用", () => {
       crew: [crew, null, null], bag: [charge, coolant], bagOpen: true,
     });
     const { container } = await renderGame({ game });
+    openItemsTab(container);
+    await flush();
 
     const chargeCell = byContainsText(container, "予備電池", ".sd-cell");
     const coolantCell = byContainsText(container, "冷却剤", ".sd-cell");

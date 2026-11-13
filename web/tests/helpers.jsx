@@ -50,6 +50,13 @@ export function click(el) {
   el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 }
 
+// 長押し(useLongPressはonMouseDown基点でタイマーを仕込む)を模す。mouseupを送らないため、
+// 呼び出し側は十分な時間(delay+α、既定530msなら600ms程度)flush()で待ってから判定すること。
+export function longPressStart(el) {
+  if (!el) throw new Error("longPressStart(): element not found");
+  el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+}
+
 // 同じボタンを間に await を挟まず2連打する(多重タップの複製/取りこぼしを検出する)。
 export function doubleClickRace(el) {
   if (!el) throw new Error("doubleClickRace(): element not found");
@@ -95,6 +102,23 @@ export function byAriaLabel(container, text, selector = "*") {
     if (el.getAttribute("aria-label") === text) return el;
   }
   return null;
+}
+
+// 2026-11-10: 装備・収納オーバーレイに「装備」/「中身」タブを追加(姉妹作レビュー取り込み)。
+// 既定タブは「装備」なので、消耗品・予備装備・遺物(収納の中身)を操作するテストは
+// このヘルパーで先に「中身」タブへ切り替える。
+export function openItemsTab(container) {
+  const tab = byContainsText(container, "中身", "button");
+  if (!tab) throw new Error("openItemsTab(): 「中身」タブが見つからない");
+  click(tab);
+}
+
+// 既定タブ(装備)へ戻す。一度「中身」タブへ切り替えたあと、クルーの装備アイコンなど
+// 「装備」タブ側の操作に戻りたいテストで使う。
+export function openEquipTab(container) {
+  const tab = byExactText(container, "装備", "button");
+  if (!tab) throw new Error("openEquipTab(): 「装備」タブが見つからない");
+  click(tab);
 }
 
 // skipResume: true にすると、中断データがあってもタイトル画面のまま返す

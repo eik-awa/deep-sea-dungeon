@@ -2,7 +2,7 @@
 // タップしても何も起きないように見えていた(実際には収納の上限を超えて追加されていた)。
 // 満杯なら外さず、エラーをログに表示することを確認する。
 import { describe, it, expect } from "vitest";
-import { renderGame, byExactText, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byAriaLabel, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
 
 describe("収納満杯時の装備解除", () => {
   it("収納が満杯だと「外して収納」を押しても外れず、エラーが表示される", async () => {
@@ -15,7 +15,9 @@ describe("収納満杯時の装備解除", () => {
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [crew], bag, bagOpen: true });
     const { container } = await renderGame({ game });
 
-    const unequipBtn = byExactText(container, "装備を外して収納");
+    click(byAriaLabel(container, `装備: ${gear.name}`));
+    await flush();
+    const unequipBtn = byAriaLabel(container, "装備を外して収納");
     expect(unequipBtn, "「外して収納」ボタンが見つからない").toBeTruthy();
     click(unequipBtn);
     await flush();

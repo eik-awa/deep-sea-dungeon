@@ -1,6 +1,6 @@
 # StillDepths.jsx 回帰テスト
 
-`../src/StillDepths.jsx`(深海ダンジョン本体)を書き換えたら、変更前後で必ずこれを実行する。
+`../src/StillDepths.jsx`(深海戦航本体)を書き換えたら、変更前後で必ずこれを実行する。
 
 ## 実行方法
 

@@ -11,7 +11,7 @@
 // 実装が座標からドロップ先要素を特定するのに使っている elementFromPoint をテスト内で
 // モックし、実際にドラッグした時と同じコードパスを通す。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, byAriaLabel, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
 
 // React の state 更新(dragCrewId 等)はイベント間で1回ずつ反映させる必要がある
 // (同一ティック内で3つのイベントを連続 dispatch すると、後続イベントのハンドラが
@@ -42,7 +42,7 @@ describe("クルーカードのドラッグ&ドロップ", () => {
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [crewA, crewB], bagOpen: true });
     const { container } = await renderGame({ game });
 
-    const swapBtn = byContainsText(container, "装備交換", ".sd-btn");
+    const swapBtn = byAriaLabel(container, "装備交換モード", ".sd-btn");
     swapBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await flush();
 
@@ -91,6 +91,36 @@ describe("クルーカードのドラッグ&ドロップ", () => {
     expect(g.crew[1].id).toBe("crew-a");
   });
 
+  it("2026-11-09回帰: ほぼ動かさないタップではドラッグの見た目(dragCrewId)が立たず、clickによるタップ選択を妨げない", async () => {
+    // 実機(WKWebView)では、pointerdown直後に見た目(opacity等)を変えるsetStateを呼ぶと、
+    // タッチ中にDOMが変化したとみなされその後のclickが発火しなくなることがある。
+    // ここではpointerdown→(ほぼ動かない)pointerup→実際のclickという、タップ時に
+    // ブラウザが発行する順序を模して、タップ選択(2人を順にクリック)が機能することを確認する。
+    const crewA = makeCrewFixture({ id: "crew-a" });
+    const crewB = makeCrewFixture({ id: "crew-b" });
+    const game = baseGame({ phase: "wreck", eventDone: true, crew: [crewA, crewB], bagOpen: true });
+    const { container } = await renderGame({ game });
+
+    const reorderBtn = byContainsText(container, "並び替え", ".sd-btn");
+    reorderBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flush();
+
+    const cardA = container.querySelector('[data-crew-id="crew-a"]');
+    const cardB = container.querySelector('[data-crew-id="crew-b"]');
+    for (const card of [cardA, cardB]) {
+      card.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1, clientX: 10, clientY: 10 }));
+      await flush();
+      card.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1, clientX: 10, clientY: 10 }));
+      await flush();
+      card.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      await flush();
+    }
+
+    const g = readGame();
+    expect(g.crew[0].id, "タップ選択(pointerdown/up + click)で並び順が入れ替わっていない").toBe("crew-b");
+    expect(g.crew[1].id).toBe("crew-a");
+  });
+
   it("ドロップ先が自分自身(ほぼ動かさないタップ相当)では何も起きない", async () => {
     const gearX = { id: "gx", kind: "gear", slot: "suit", band: "shallow", name: "装備X", rarity: "std", asset: "suit_shallow_1", hp: 5, atk: 0, def: 1 };
     const crewA = makeCrewFixture({ id: "crew-a", gear: gearX });
@@ -98,7 +128,7 @@ describe("クルーカードのドラッグ&ドロップ", () => {
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [crewA, crewB], bagOpen: true });
     const { container } = await renderGame({ game });
 
-    const swapBtn = byContainsText(container, "装備交換", ".sd-btn");
+    const swapBtn = byAriaLabel(container, "装備交換モード", ".sd-btn");
     swapBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await flush();
 

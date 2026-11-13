@@ -147,3 +147,18 @@ if (process.argv.includes("--montage")) {
     .png().toFile(new URL("_montage.png", import.meta.url).pathname);
   console.log("wrote _montage.png");
 }
+
+// icons/index.js を再生成(src/assets/icons/ 内の webp を全部 export)。
+// 以前はこの再生成を import-art.mjs の末尾でしか行っておらず、そちらは art-raw/images
+// ディレクトリが無いと冒頭で即終了してしまうため、このスクリプト単体では index.js が
+// 更新されず(新しく切り出した weapon_*.webp 等が読み込まれない)という抜け漏れがあった。
+// 何か1件でも書き出した時だけ、ここで直接再生成する(icons/ 以外の出力先だけだった
+// 場合の無駄な再スキャンを避ける)。
+if (results.length > 0) {
+  const { readdirSync, writeFileSync } = await import("node:fs");
+  const files = readdirSync(OUT).filter((f) => f.endsWith(".webp")).sort();
+  const imp = files.map((f, i) => `import i${i} from './${f}';`).join("\n");
+  const map = files.map((f, i) => `  '${f.replace(".webp", "")}': i${i},`).join("\n");
+  writeFileSync(join(OUT, "index.js"), `${imp}\n\nexport default {\n${map}\n};\n`);
+  console.log(`icons/index.js: ${files.length} entries`);
+}

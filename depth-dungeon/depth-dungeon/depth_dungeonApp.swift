@@ -36,26 +36,27 @@ struct depth_dungeonApp: App {
         }
     }
 
-    /// 米国州法(CCPA)同意・ATT許諾・広告SDK初期化を行う。
-    /// - 同意フロー(InMobi Choice)は「米国 IP」のときだけ起動する(ConsentManager 参照)。
-    /// - ATT・広告SDK初期化・計測は同意フローの結果を待たず独立して進める。
+    /// ATT許諾 → (許諾後にのみ)米国州法(CCPA)同意・広告SDK初期化、の順に行う。
+    /// 2026-11-12: Apple Review Guideline 5.1.2(i) により却下。ConsentManager の同意UI
+    /// (米国IPのときだけ表示されるInMobi Choice CMP)を、ATT許諾のシステムダイアログより
+    /// 前に(500ms遅延の裏で並行して)起動していたため、審査端末(米国IP)ではATTより先に
+    /// このCMPダイアログが表示されてしまい、「追跡許可を求める独自のプロンプト」と
+    /// 判定された。ATTのシステムダイアログを必ず最初に完了させ、その応答後にだけ
+    /// 広告SDK初期化・CMPの同意フローを開始するよう順序を直した(並行実行・遅延待ちは廃止)。
     /// - GDPR は扱わない。米国外ユーザーには同意 UI を出さず広告制限もかけない。
     private func requestTrackingThenStartAds() {
         guard !didRequestTracking else { return }
         didRequestTracking = true
 
         LPMPrivacySettings.setCOPPA(false)
-        LevelPlayAdsController.shared.initialize()
 
-        // 同意フロー(米国のみ実際に UI が出る)。結果は待たない。
-        ConsentManager.shared.requestConsentIfNeeded { _ in }
-
-        // ATT と計測は独立して進める。
         Task {
-            try? await Task.sleep(nanoseconds: 500_000_000)
             await ATTrackingManager.requestTrackingAuthorization()
             Analytics.setAnalyticsCollectionEnabled(true)
-            LevelPlayAdsController.shared.initializeIfNeeded()
+
+            // ATT応答後にのみ、広告SDK初期化と同意フロー(米国IPのときだけ実際にUIが出る)を開始する。
+            LevelPlayAdsController.shared.initialize()
+            ConsentManager.shared.requestConsentIfNeeded { _ in }
         }
     }
 }

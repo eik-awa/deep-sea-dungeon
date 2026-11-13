@@ -23,12 +23,12 @@ describe("帰還(潜航を自主的に切り上げて母船へ戻る)", () => {
     expect(container.textContent).toContain("帰 還");
     expect(container.textContent).toContain("テスト装備");
     // タイトルへはまだ切り替わっていない(帰還画面を経由する)
-    expect(container.textContent).not.toContain("深海ダンジョン");
+    expect(container.textContent).not.toContain("深海戦航");
 
     click(byExactText(container, "母船へ"));
     await flush();
 
-    expect(container.textContent).toContain("深海ダンジョン");
+    expect(container.textContent).toContain("深海戦航");
     expect(readGame(), "帰還を確定したのに中断セーブが残っている").toBeNull();
     expect(readMeta().carried?.some((x) => x.id === "g1")).toBe(true);
   });
@@ -46,12 +46,12 @@ describe("帰還(潜航を自主的に切り上げて母船へ戻る)", () => {
 
     expect(container.textContent).toContain("帰 還");
     expect(container.textContent).toContain("中断中の装備");
-    expect(container.textContent).not.toContain("深海ダンジョン");
+    expect(container.textContent).not.toContain("深海戦航");
 
     click(byExactText(container, "母船へ"));
     await flush();
 
-    expect(container.textContent).toContain("深海ダンジョン");
+    expect(container.textContent).toContain("深海戦航");
     expect(readGame(), "帰還を確定したのに中断セーブが残っている").toBeNull();
     expect(readMeta().carried?.some((x) => x.id === "g2")).toBe(true);
   });

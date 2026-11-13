@@ -1,7 +1,7 @@
 // 回帰テスト: 戦闘ログ欄をタップすると全文ポップアップが開く/袋を「種類順(レア度順)」と
 // 「入手順」で切り替えられる(既定は種類順)。
 import { describe, it, expect } from "vitest";
-import { renderGame, byExactText, byContainsText, click, flush, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byExactText, byContainsText, click, flush, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("戦闘ログの全文ポップアップ", () => {
   it("ログ欄をタップすると全文が開き、閉じるで閉じる", async () => {
@@ -23,6 +23,8 @@ describe("袋の並べ替え", () => {
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bagOpen: true,
       bag: [mk("g1", "std", "並装備"), mk("g2", "rare", "希少装備")] });
     const { container } = await renderGame({ game });
+    openItemsTab(container);
+    await flush();
     const order = () => Array.from(container.querySelectorAll(".sd-cell")).map((c) => c.textContent).filter((x) => /並装備|希少装備/.test(x)).map((x) => (x.includes("希少装備") ? "R" : "S"));
     expect(order()).toEqual(["R", "S"]);
     click(byExactText(container, "入手順"));

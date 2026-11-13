@@ -21,7 +21,9 @@ describe("海域到達で解放されるスキル", () => {
     ({ container } = await renderGame({ meta: meta(55) }));
     await openSkill(container);
     click(byAriaLabel(container, "深淵の耐圧殻", ".sd-sktree-node")); await flush();
-    const buy = Array.from(container.querySelectorAll("button")).find((b) => /習得|取得|購入/.test(b.textContent));
+    // 前提スキルの表示(.sk-prereq-btn、「○○(習得済)」のような文言)にも「習得」という
+    // 文字列が含まれるため、購入ボタン本体(.sk-detail-actions内)に絞って探す。
+    const buy = Array.from(container.querySelectorAll(".sk-detail-actions button")).find((b) => /習得|取得|購入/.test(b.textContent));
     expect(buy, "購入ボタンが見つからない").toBeTruthy();
     click(buy); await flush();
     expect(readMeta().skills.hullDeep).toBe(true);
@@ -31,7 +33,9 @@ describe("海域到達で解放されるスキル", () => {
 describe("保護設定の切替", () => {
   it("ONにしても、いま持っているレア装備のロックは変わらない(設定画面でまとめて切り替える)", async () => {
     const gear = { id: "g1", kind: "gear", slot: "suit", band: "shallow", name: "傑作", rarity: "abyss", asset: "suit_shallow_5", hp: 1, atk: 0, def: 0 };
-    const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bag: [gear] });
+    // 下部タブバーは潜航中(戦闘・道中イベント等)は非表示になるため、タブバーが見える
+    // phase("return")を使う(設定タブを押すのに必要)。
+    const game = baseGame({ phase: "return", eventDone: true, crew: [makeCrewFixture()], bag: [gear] });
     const { container } = await renderGame({ meta: { protectRare: false }, game });
     click(byContainsText(container, "設定", ".sd-hometab"));
     await flush();

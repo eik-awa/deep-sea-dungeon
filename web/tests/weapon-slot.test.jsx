@@ -2,7 +2,9 @@
 // 独立しており、同じクルーに両方同時に装備できる。戦闘力の計算(crewAtk/crewMaxHp/crewDef)
 // にも両方が反映される必要がある。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, byExactText, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, byExactText, click, flush, readGame, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
+// 2026-11-11: 「誰に装着する?」はタップ即装着のアイコンタイル(.sd-equip-tile)になった
+// ため、以前の「装着する」ボタンテキストの代わりにクルー名でタイルを探す。
 
 describe("武器の別枠装備", () => {
   it("装備(suit)と武器(weapon)を同じクルーに同時装備できる", async () => {
@@ -11,11 +13,13 @@ describe("武器の別枠装備", () => {
     const crew = makeCrewFixture({ gear: null });
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [crew], bag: [suit, weapon], bagOpen: true });
     const { container } = await renderGame({ game });
+    openItemsTab(container);
+    await flush();
 
     // 装備(suit)を装着
     click(byContainsText(container, "テスト耐圧服", ".sd-cell"));
     await flush();
-    click(byExactText(container, "装着する"));
+    click(byContainsText(container, crew.name, ".sd-equip-tile"));
     await flush();
 
     let g = readGame();
@@ -25,7 +29,7 @@ describe("武器の別枠装備", () => {
     // 続けて武器(weapon)を装着 — 装備枠(gear)を上書きせず、別枠(weapon)に入るはず
     click(byContainsText(container, "テスト武器", ".sd-cell"));
     await flush();
-    click(byExactText(container, "装着する"));
+    click(byContainsText(container, crew.name, ".sd-equip-tile"));
     await flush();
 
     g = readGame();

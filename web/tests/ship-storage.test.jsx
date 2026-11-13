@@ -33,9 +33,7 @@ describe("潜航開始時のストレージからの積み込み", () => {
 
     click(byExactText(container, "潜 航 開 始"));
     await flush();
-    click(byExactText(container, "推奨編成"));
-    await flush();
-    click(byContainsText(container, "人で潜航する", "button"));
+    click(byContainsText(container, "編成で潜航する", "button"));
     await flush(200);
 
     const g = readGame();
@@ -49,7 +47,9 @@ describe("潜航開始時のストレージからの積み込み", () => {
 });
 
 describe("倉庫タブ", () => {
-  it("ストレージの中身が見え、タップで1点だけ捨てられる", async () => {
+  // 2026-11-11: 「倉庫の削除は確認をつけて。基本捨てることはない」という要望を受け、
+  // タップ即削除から確認ダイアログ経由に変更した。
+  it("ストレージの中身が見え、確認ダイアログを経て1点だけ捨てられる", async () => {
     const item = gearFixture("g1", "捨てたい装備");
     const { container } = await renderGame({ meta: { carried: [item] } });
 
@@ -61,7 +61,28 @@ describe("倉庫タブ", () => {
     click(byContainsText(container, "捨てたい装備", ".sd-cell"));
     await flush();
 
+    expect(container.textContent, "確認ダイアログが出ていない").toContain("本当に捨てますか?");
+    expect(readMeta().carried?.length, "確認前なのにもう削除されている").toBe(1);
+
+    click(byExactText(container, "捨てる"));
+    await flush();
+
     expect(container.textContent).not.toContain("捨てたい装備");
     expect(readMeta().carried?.length).toBe(0);
+  });
+
+  it("確認ダイアログで「やめる」を押すとキャンセルされ、残る", async () => {
+    const item = gearFixture("g1", "捨てたい装備");
+    const { container } = await renderGame({ meta: { carried: [item] } });
+
+    click(byContainsText(container, "倉庫", ".sd-hometab"));
+    await flush();
+    click(byContainsText(container, "捨てたい装備", ".sd-cell"));
+    await flush();
+    click(byExactText(container, "やめる"));
+    await flush();
+
+    expect(container.textContent, "キャンセルしたのに消えてしまっている").toContain("捨てたい装備");
+    expect(readMeta().carried?.length).toBe(1);
   });
 });

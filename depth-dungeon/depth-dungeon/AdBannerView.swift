@@ -71,6 +71,7 @@ final class LevelPlayAdsController: ObservableObject {
             case .ready where staleReturn:
                 self.forceReinitialize(reason: "long_background_return")
             case .ready:
+                self.recoverStuckAdsIfNeeded()
                 RewardedAdController.shared.preloadIfNeeded()
                 InterstitialAdController.shared.preloadIfNeeded()
             case .initializing:
@@ -83,20 +84,48 @@ final class LevelPlayAdsController: ObservableObject {
         }
     }
 
-    /// state == .ready のまま広告が出せなくなっている(SDK セッション失効)ことを疑い、SDK を
-    /// 丸ごと再初期化する。長時間バックグラウンド復帰時と、バナー/リワードが3回連続で
-    /// 失敗した時に呼ばれる。reinitCooldown 未満の間隔では実行しない。
+    /// state == .ready のまま広告が出せなくなっている(SDK セッションが内部的に失効した)ことを
+    /// 疑うシグナル。現在は長時間バックグラウンド復帰時(reason: "long_background_return")
+    /// からのみ呼ばれる。個別の広告(バナー/リワード/インタースティシャル)の読み込み失敗は
+    /// それぞれ自分の再試行・バックオフ方針に任せ、ここへは連動させない(1つの広告枠の
+    /// 在庫不足が、他の広告枠やSDK全体の再初期化まで連鎖させないための切り分け)。
+    /// reinitCooldown 未満の間隔で連打されないようガードする(収益に関わる分岐点のため、
+    /// ネットワークへの過剰リクエストを避ける)。
+    ///
+    /// SDK が既に初期化済み(.ready)の場合、initWith を再度呼ぶことはしない — 成功後の
+    /// 再初期化は公式ドキュメントにも挙動が明記されておらず、.initializing のまま固着する
+    /// リスクがある(在庫不足のバナー失敗が3回続いただけでリワード広告の土台まで壊しかねない)。
+    /// 代わりにリワード/インタースティシャル広告のオブジェクトだけを作り直す。未初期化・
+    /// 初期化失敗のときは、これまで通り SDK の初期化からやり直す。
     func forceReinitialize(reason: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if let last = self.lastForcedReinitAt, Date().timeIntervalSince(last) < Self.reinitCooldown { return }
-            if case .initializing = self.state { return }
-            print("[AdBanner] re-initializing SDK session (reason: \(reason))")
-            Analytics.logEvent("ad_sdk_stale_reinit", parameters: ["reason": reason])
-            self.lastForcedReinitAt = Date()
-            self.state = .idle
-            self.startInit()
+            switch self.state {
+            case .initializing:
+                return
+            case .ready:
+                print("[AdBanner] rebuilding ad objects (reason: \(reason)); SDK already initialized")
+                Analytics.logEvent("ad_sdk_stale_reinit", parameters: ["reason": reason, "action": "rebuild_ad"])
+                self.lastForcedReinitAt = Date()
+                RewardedAdController.shared.rebuildAd()
+                InterstitialAdController.shared.rebuildAd()
+            case .idle, .failed:
+                print("[AdBanner] re-initializing SDK session (reason: \(reason))")
+                Analytics.logEvent("ad_sdk_stale_reinit", parameters: ["reason": reason, "action": "reinit"])
+                self.lastForcedReinitAt = Date()
+                self.state = .idle
+                self.startInit()
+            }
         }
+    }
+
+    /// フォアグラウンド復帰時、表示中のまま固着している広告が無いかを確認する(H9/原因E対策の
+    /// 延長)。各コントローラ側は「本当に広告VCが前面に残っているか」を自分で確認してから
+    /// 復旧するので、ここでは無条件に呼んでよい。
+    func recoverStuckAdsIfNeeded() {
+        RewardedAdController.shared.recoverIfShowingStuck()
+        InterstitialAdController.shared.recoverIfShowingStuck()
     }
 
     private func startInit() {
@@ -155,22 +184,32 @@ final class LevelPlayAdsController: ObservableObject {
     /// デバッグ端末(DebugDeviceConfig.isDebugDevice)からのみ呼び出す想定。
     /// LevelPlay の Test Suite を起動し、テストモードで広告在庫を確認できるようにする。
     func launchTestSuite() {
-        guard let vc = UIApplication.shared.ddRootViewController else { return }
+        guard let vc = UIApplication.shared.ddTopViewController else { return }
         LevelPlay.launchTestSuite(vc)
+    }
+
+    /// 画面幅に合わせたアダプティブバナーサイズ。固定320pt幅の標準バナーだと、画面の
+    /// 広いiPhoneでは左右に余白ができて実際の広告が「幅が狭い」ように見えてしまうため、
+    /// 端末の画面幅ぶん広げる。SDK初期化前(nilが返る)は標準サイズへフォールバックする。
+    static func adaptiveBannerSize() -> LPMAdSize {
+        LPMAdSize.createAdaptiveAdSize(withWidth: UIScreen.main.bounds.width) ?? LPMAdSize.banner()
+    }
+    static var adaptiveBannerHeight: CGFloat {
+        CGFloat(adaptiveBannerSize().height)
     }
 }
 
-/// LevelPlay バナー(320x50)を SwiftUI へ橋渡しする。
+/// LevelPlay バナー。画面幅に合わせたアダプティブサイズで生成する(固定320x50ではない)。
 private struct AdBannerUIView: UIViewRepresentable {
     let adUnitID: String
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> LPMBannerAdView {
-        let config = LPMBannerAdViewConfigBuilder().set(adSize: .banner()).build()
+        let config = LPMBannerAdViewConfigBuilder().set(adSize: LevelPlayAdsController.adaptiveBannerSize()).build()
         let banner = LPMBannerAdView(adUnitId: adUnitID, config: config)
         banner.setDelegate(context.coordinator)
-        if let vc = UIApplication.shared.ddRootViewController {
+        if let vc = UIApplication.shared.ddTopViewController {
             banner.loadAd(with: vc)
             context.coordinator.requestedLoad = true
         }
@@ -178,8 +217,8 @@ private struct AdBannerUIView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: LPMBannerAdView, context: Context) {
-        // ルート VC がまだ無かった場合に備えて、表示更新時に補う。
-        if !context.coordinator.requestedLoad, let vc = UIApplication.shared.ddRootViewController {
+        // 最前面の VC がまだ無かった場合に備えて、表示更新時に補う。
+        if !context.coordinator.requestedLoad, let vc = UIApplication.shared.ddTopViewController {
             uiView.loadAd(with: vc)
             context.coordinator.requestedLoad = true
         }
@@ -187,22 +226,19 @@ private struct AdBannerUIView: UIViewRepresentable {
 
     final class Coordinator: NSObject, LPMBannerAdViewDelegate {
         var requestedLoad = false
-        /// LevelPlay は「バナーの更新は SDK が自動で行うので loadAd を自前で再試行しない」ことを
-        /// 求めているため、ここでは再ロードせず、連続失敗の検知だけを行う。
-        /// 3回連続で失敗したら SDK セッション失効を疑って再初期化させる。
-        private var consecutiveFailures = 0
 
+        // バナーの失敗は、リワード/インタースティシャルのロードやり直し・SDK再初期化とは
+        // 連動させない(失敗の領域を分離する)。LevelPlay はバナーの更新を SDK が自動で行う
+        // ため、ここで loadAd を自前で再試行する必要も無い。計測だけ行う。
         func didLoadAd(with adInfo: LPMAdInfo) {
             print("[AdBanner] banner loaded: \(adInfo.adUnitId)")
             Analytics.logEvent("banner_ad_result", parameters: ["result": "loaded"])
-            consecutiveFailures = 0
         }
         func didFailToLoadAd(withAdUnitId adUnitId: String, error: Error) {
             print("[AdBanner] banner load failed (\(adUnitId)): \(error)")
             Analytics.logEvent("banner_ad_result", parameters: [
                 "result": "load_failed", "error": String(describing: error).prefix(100).description,
             ])
-            escalateIfRepeated()
         }
         func didDisplayAd(with adInfo: LPMAdInfo) {
             print("[AdBanner] banner displayed")
@@ -212,19 +248,11 @@ private struct AdBannerUIView: UIViewRepresentable {
             Analytics.logEvent("banner_ad_result", parameters: [
                 "result": "display_failed", "error": String(describing: error).prefix(100).description,
             ])
-            escalateIfRepeated()
         }
         func didClickAd(with adInfo: LPMAdInfo) {}
         func didLeaveApp(with adInfo: LPMAdInfo) {}
         func didExpandAd(with adInfo: LPMAdInfo) {}
         func didCollapseAd(with adInfo: LPMAdInfo) {}
-
-        private func escalateIfRepeated() {
-            consecutiveFailures += 1
-            if consecutiveFailures >= 3 {
-                LevelPlayAdsController.shared.forceReinitialize(reason: "banner_repeated_failure")
-            }
-        }
     }
 }
 
@@ -265,15 +293,18 @@ struct AdBannerView: View {
 
     var body: some View {
         #if targetEnvironment(simulator)
-        SimulatorAdPlaceholder()
+        SimulatorAdPlaceholder().frame(height: 50)
         #else
         if DebugDeviceConfig.isDebugDevice {
-            DebugAdPlaceholder()
+            DebugAdPlaceholder().frame(height: 50)
         } else if ads.isInitialized {
+            // 実際のバナーはアダプティブサイズで生成しているため、高さもそれに合わせる
+            // (固定50ptのままだと、機種によって実際のバナーより枠が小さく/大きくなる)。
             AdBannerUIView(adUnitID: adUnitID)
+                .frame(maxWidth: .infinity, maxHeight: LevelPlayAdsController.adaptiveBannerHeight)
         } else {
             // 初期化完了までの数秒、最下部が黒帯にならないよう背景色で埋める。
-            Color(red: 0x03 / 255, green: 0x07 / 255, blue: 0x11 / 255)
+            Color(red: 0x03 / 255, green: 0x07 / 255, blue: 0x11 / 255).frame(height: 50)
         }
         #endif
     }
@@ -287,5 +318,17 @@ extension UIApplication {
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }?
             .rootViewController
+    }
+
+    /// 実際に画面の最前面にある ViewController。ATT ダイアログ・同意画面など、何かが
+    /// モーダル表示されている間は root VC の上にそれが乗っているため、root VC のまま
+    /// showAd/loadAd を呼ぶと失敗することがある。presentedViewController を辿って
+    /// 最前面を返す。広告の表示・読み込みは常にこちらを使う。
+    var ddTopViewController: UIViewController? {
+        var vc = ddRootViewController
+        while let presented = vc?.presentedViewController {
+            vc = presented
+        }
+        return vc
     }
 }

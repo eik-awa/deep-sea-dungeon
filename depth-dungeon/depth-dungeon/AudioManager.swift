@@ -60,6 +60,14 @@ final class AudioManager: ObservableObject {
             self, selector: #selector(handleBackground),
             name: UIApplication.didEnterBackgroundNotification, object: nil
         )
+        // 電話の着信・Siri・他アプリの音声などによる割り込み。OSが自動でBGMを一時停止させる
+        // (.began)のは良いが、割り込みが終わった(.ended)後は自分で再生を再開しないと
+        // 無音のまま固まる。didBecomeActiveだけでは、アプリをバックグラウンドへ
+        // 出し入れしない限り検知できない。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleInterruption),
+            name: AVAudioSession.interruptionNotification, object: nil
+        )
     }
 
     // MARK: - Public
@@ -193,5 +201,27 @@ final class AudioManager: ObservableObject {
 
     @objc private func handleBackground() {
         bgmPlayer?.pause()
+    }
+
+    @objc private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        switch type {
+        case .began:
+            // OS側が自動で一時停止させる。ここでは特にすることはない。
+            break
+        case .ended:
+            // .shouldResume が立っていない(=OS側が再開を推奨していない)場合は無理に
+            // 再生しない。バックグラウンド中(アプリが非アクティブ)なら再開せず、
+            // handleForeground 側に任せる(フォアグラウンドに戻った時に自然に再開される)。
+            let shouldResume = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+            guard shouldResume, UIApplication.shared.applicationState == .active else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if bgmVolume > 0 { bgmPlayer?.play() }
+        @unknown default:
+            break
+        }
     }
 }

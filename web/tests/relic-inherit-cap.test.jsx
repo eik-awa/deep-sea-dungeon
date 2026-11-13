@@ -1,41 +1,41 @@
-// 回帰テスト: 遺物が実質ほぼ継承できなかったバグの修正確認。
-// 以前は「回収枠」(carryN、初期値1)を装備・消耗品・遺物が一本のプールとして取り合っており、
-// carryN=1 のような序盤では、遺物枠(relicN)を伸ばして複数の遺物を運用していても、
-// 死亡時にどれか1つ(スコアが一番高い物)しか持ち帰れなかった。
-// 遺物は装備・消耗品(carryN)と独立した別枠(relicN)を持つように修正し、carryN=1 のままでも
-// 遺物枠いっぱいまで独立して持ち帰れることを確認する。
-// relicN の既定値は1だが(浅い海域での難易度が遺物運用数に左右されすぎないよう抑えてある)、
-// このテストでは「2枠とも独立して持ち帰れる」ことを検証したいので meta.relicSlots を明示している。
+// 回帰テスト: 遺物の継承(全滅時)。
+// 以前は遺物が装備・消耗品と同じ持ち帰り枠を取り合っており、複数の遺物を持っていても
+// 実質1つしか持ち帰れなかった(「遺物が継承できない」という報告の原因)。
+// その後、遺物は「全滅・帰還が確定すると自動で強化素材(meta.forgeMaterial)に変わる」
+// 方式に変わった(2026-11-06、変換そのものの検証は relic-to-material.test.jsx)。
+// これにより遺物は storageN/carryN を一切消費しない — このテストはその保証
+// (遺物があっても他の持ち帰り候補の枠が奪われない)と、全滅確定(finalizeLost)で
+// 一度だけ加算された強化素材を、その後の「浮上する」操作(surfaceAndRedive)が
+// 二重に加算したり消費したりしないことを確認する。
 import { describe, it, expect } from "vitest";
 import { renderGame, byExactText, byContainsText, click, flush, readMeta, makeCrewFixture, baseGame } from "./helpers.jsx";
 
 describe("遺物の継承(全滅時)", () => {
-  it("carryN=1 でも、遺物枠いっぱいまで独立して持ち帰れる", async () => {
+  it("遺物は何個持っていてもストレージの枠を消費せず、全滅確定時に加算済みの強化素材を二重加算しない", async () => {
     const relic1 = { id: "relic-1", kind: "relic", relicId: "coilHeart", name: "螺旋の心臓", desc: "d", rarity: "rare" };
-    const relic2 = { id: "relic-2", kind: "relic", relicId: "tideGlass", name: "潮汐硝子", desc: "d", rarity: "rare" };
+    const relic2 = { id: "relic-2", kind: "relic", relicId: "tideGlass", name: "潮汐硝子", desc: "d", rarity: "elite" };
     const cheapItem = { id: "item-1", kind: "item", itemId: "medkit", name: "救命キット", asset: "medkit", rarity: "std" };
     const crew = makeCrewFixture({ gear: null });
     const game = baseGame({ phase: "lost", eventDone: true, crew: [crew], relics: [relic1, relic2], bag: [cheapItem], pick: [] });
-    const { container } = await renderGame({ meta: { carrySlots: 1, relicSlots: 2 }, game });
+    // finalizeLost が全滅確定の瞬間に既に強化素材へ変換済み(rare=3+elite=2=5)という
+    // 前提で、ここでは meta.forgeMaterial にあらかじめその値をセットしておく。
+    const { container } = await renderGame({ meta: { storageCap: 1, forgeMaterial: 5 }, game });
 
-    // 「推奨」で自動選択させる(死亡直後と同じ計算経路)
+    // 遺物は持ち帰り候補(一覧)に一切出てこない(ストレージの枠を取り合わない)
+    expect(byContainsText(container, "螺旋の心臓", ".sd-cell"), "遺物が持ち帰り候補に出てしまっている").toBeFalsy();
+    expect(byContainsText(container, "潮汐硝子", ".sd-cell"), "遺物が持ち帰り候補に出てしまっている").toBeFalsy();
+
     click(byExactText(container, "推奨"));
     await flush();
-
-    const relic1Cell = byContainsText(container, "螺旋の心臓", ".sd-cell");
-    const relic2Cell = byContainsText(container, "潮汐硝子", ".sd-cell");
     const itemCell = byContainsText(container, "救命キット", ".sd-cell");
-    expect(relic1Cell.textContent, "遺物1が推奨されていない").toContain("✓ 持ち帰る");
-    expect(relic2Cell.textContent, "遺物2が推奨されていない(carryN側に食われている疑い)").toContain("✓ 持ち帰る");
-    // carryN=1 の枠は装備・消耗品側で唯一の候補である救命キットに使われる(遺物とは別枠のため競合しない)
-    expect(itemCell.textContent, "消耗品側の枠が遺物に食われて空いていない").toContain("✓ 持ち帰る");
+    expect(itemCell.textContent, "消耗品側の枠が(もう存在しない)遺物の奪い合いで空いていない").toContain("✓ 持ち帰る");
 
-    click(byExactText(container, "浮上して再編成する"));
+    click(byExactText(container, "浮上する"));
     await flush();
 
     const meta = readMeta();
-    const carriedRelics = (meta.carried || []).filter((x) => x.kind === "relic");
-    expect(carriedRelics.length, "遺物が2つとも持ち帰れていない").toBe(2);
-    expect((meta.carried || []).some((x) => x.name === "救命キット"), "消耗品側の持ち帰りが遺物に食われて消えている").toBe(true);
+    expect((meta.carried || []).some((x) => x.kind === "relic"), "遺物が個別アイテムとしてストレージに残っている").toBe(false);
+    expect((meta.carried || []).some((x) => x.name === "救命キット"), "消耗品側の持ち帰りが失われている").toBe(true);
+    expect(meta.forgeMaterial, "「浮上する」操作が強化素材を二重加算/消費してしまっている").toBe(5);
   });
 });

@@ -3,7 +3,7 @@
 // 保護設定(protectRare/protectHeals)は「該当品を自動でロックするだけ」の機能に統合済みで、
 // 可否判定は常に it.locked の一点だけで行う(旧・isProtected の二重管理は廃止)。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, byExactText, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, byExactText, click, flush, readGame, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("保護中アイテムのガード", () => {
   it("保護設定(レア以上・protectRare)に該当するアイテムは自動でロックされ、関所へ捧げられない", async () => {
@@ -28,6 +28,8 @@ describe("保護中アイテムのガード", () => {
     const lockedItem = { id: "locked-gear", kind: "gear", slot: "suit", band: "shallow", name: "ロック装備", rarity: "std", asset: "suit_shallow_1", hp: 10, atk: 0, def: 1, locked: true };
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bag: [lockedItem], bagOpen: true });
     const { container } = await renderGame({ game });
+    openItemsTab(container);
+    await flush();
 
     // 収納の「破棄」行は scrapItem 用ではなく discard 用だが、ロック中は破棄ボタン自体も
     // 無効化されている(protected-item-safety 系の既存回帰と同種)。ここでは scrapItem を

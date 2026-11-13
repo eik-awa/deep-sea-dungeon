@@ -12,7 +12,7 @@ describe("戦闘ログの詳細化", () => {
     const game = baseGame({ phase: "prep", crew: [crew], enemies: [], depth: 5, node: 0, nodes: ["battle"] });
     const { container } = await renderGame({ game });
 
-    click(byExactText(container, "戦闘を開始する"));
+    click(byExactText(container, "戦闘を開始する →"));
     await flush(200);
 
     const g = readGame();

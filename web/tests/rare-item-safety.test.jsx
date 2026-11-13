@@ -1,6 +1,6 @@
 // 回帰テスト:「レア物資が手に入らない/消える」系の不具合を2パターン確認する。
 import { describe, it, expect } from "vitest";
-import { renderGame, byExactText, byContainsText, click, flush, readGame, readMeta, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byExactText, byContainsText, click, flush, readGame, readMeta, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("レア物資の取りこぼし対策", () => {
   it("収納に紛れ込んだ異層コア(旧仕様の残骸)を「使う」と継承枠が増える(以前は黙って消えるだけだった)", async () => {
@@ -10,6 +10,8 @@ describe("レア物資の取りこぼし対策", () => {
       crew: [makeCrewFixture()], bag: [legacyCore], bagOpen: true,
     });
     const { container } = await renderGame({ meta: { carrySlots: 1 }, game });
+    openItemsTab(container);
+    await flush();
 
     const useBtn = byContainsText(container, "異層コア", ".sd-cell");
     expect(useBtn, "異層コアのセルが見つからない").toBeTruthy();

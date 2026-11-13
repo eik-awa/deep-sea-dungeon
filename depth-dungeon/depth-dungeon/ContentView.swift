@@ -6,8 +6,8 @@ struct ContentView: View {
             GameWebView()
                 .background(Color.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 高さは AdBannerView 自身が(アダプティブバナーの実サイズに合わせて)決める。
             AdBannerView(adUnitID: bannerAdUnitID)
-                .frame(height: 50)
                 .padding(.bottom, 12)   // ホームインジケータから少し持ち上げる
                 .background(Color.black)
         }

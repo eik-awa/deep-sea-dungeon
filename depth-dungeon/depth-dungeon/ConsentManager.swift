@@ -57,7 +57,9 @@ final class ConsentManager: NSObject, ChoiceCmpDelegate, CCPADelegate {
 
     // MARK: - 起動フロー
 
-    /// アプリ起動時、ATT より前に一度だけ呼ぶ。
+    /// アプリ起動時、ATT許諾(ATTrackingManager.requestTrackingAuthorization)の応答後に
+    /// 一度だけ呼ぶ(Apple Review 5.1.2(i): ATTより前に本UIが表示されると、追跡許可を求める
+    /// 独自プロンプトとして却下される。depth_dungeonApp.swift 参照)。
     /// 米国 IP の端末には CCPA UI を表示し、それ以外には何も出さず即 completion(true)。
     func requestConsentIfNeeded(completion: @escaping (Bool) -> Void) {
         self.completion = completion

@@ -8,7 +8,10 @@ import { renderGame, byContainsText, click, flush, makeCrewFixture, baseGame } f
 
 describe("収納ポップアップとメニューオーバーレイの重なり順", () => {
   it("収納(装備・収納)を開いたままスキルツリーを開くと、スキルツリー側がより高いz-indexを持つ", async () => {
-    const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bagOpen: true });
+    // 下部タブバーは潜航中(戦闘・道中イベント等)は非表示になるため、タブバーが見える
+    // phase("return")を使う。bagOpen のポップアップ自体は phase に関係なく g.bagOpen
+    // だけで表示されるので、この組み合わせでも収納ポップアップは問題なく出る。
+    const game = baseGame({ phase: "return", eventDone: true, crew: [makeCrewFixture()], bagOpen: true });
     const { container } = await renderGame({ game });
 
     click(byContainsText(container, "スキル", ".sd-hometab"));

@@ -7,7 +7,7 @@
 // 対象でもロックボタンをもう一度押せばその1点だけ解除でき(設定自体は ON のまま)、
 // 解除した状態は(再度ロックし直さない限り)勝手に戻らない。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, byAriaLabel, click, flush, readGame, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("保護設定とロックの統合", () => {
   it("保護設定に該当する物は自動でロックされ、ロックボタンをもう一度押せばその1点だけ解除できる", async () => {
@@ -15,13 +15,15 @@ describe("保護設定とロックの統合", () => {
     const healItem = { id: "heal-1", kind: "item", itemId: "medkit", name: "救命キット", asset: "medkit", rarity: "std", locked: true };
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bag: [healItem], bagOpen: true });
     const { container } = await renderGame({ meta: { protectHeals: true }, game });
+    openItemsTab(container);
+    await flush();
 
     // 読み込み時点で保護設定に該当する物は自動的にロックされている
     let g = readGame();
     expect(g.bag.find((x) => x.id === "heal-1")?.locked, "保護設定に該当する物が自動でロックされていない").toBe(true);
 
-    const lockBtn = byContainsText(container, "解除", ".sd-lock-btn");
-    expect(lockBtn, "「解除」表示のロックボタンが見つからない(自動ロックされていない可能性)").toBeTruthy();
+    const lockBtn = byAriaLabel(container, "ロックを解除", ".sd-lock-btn");
+    expect(lockBtn, "「ロックを解除」のロックボタンが見つからない(自動ロックされていない可能性)").toBeTruthy();
 
     // 破棄ボタンはロック中は「ロック中」表示で無効化されている
     let discardBtn = byContainsText(container, "ロック中", ".sd-btn.sm");
@@ -48,7 +50,9 @@ describe("保護設定とロックの統合", () => {
 
   it("保護設定をONにしても、今持っている該当品のロックは変わらない(これから拾う物にだけ効く)", async () => {
     const rareGear = { id: "rare-gear-1", kind: "gear", slot: "suit", band: "shallow", name: "レア耐圧服", rarity: "rare", asset: "suit_shallow_3", hp: 20, atk: 0, def: 4 };
-    const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture({ gear: null })], bag: [rareGear], bagOpen: true });
+    // 下部タブバーは潜航中(戦闘・道中イベント等)は非表示になるため、タブバーが見える
+    // phase("return")を使う(設定タブを押すのに必要。g.bag の中身自体は phase に関係ない)。
+    const game = baseGame({ phase: "return", eventDone: true, crew: [makeCrewFixture({ gear: null })], bag: [rareGear], bagOpen: true });
     // protectRare は最初 OFF。読み込み時点ではロックされない
     const { container } = await renderGame({ meta: { protectRare: false }, game });
 

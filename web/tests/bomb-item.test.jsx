@@ -8,7 +8,7 @@
 // 代入と s の差し替えを分離して修正した。ついでに威力そのものも引き上げ
 // (22+depth*2 → 40+depth*4)、収納画面で使用前に何ダメージ出るかが分かるよう表示も追加した。
 import { describe, it, expect } from "vitest";
-import { renderGame, byContainsText, click, flush, readGame, makeCrewFixture, baseGame } from "./helpers.jsx";
+import { renderGame, byContainsText, click, flush, readGame, makeCrewFixture, baseGame, openItemsTab } from "./helpers.jsx";
 
 describe("固定ダメージの全体攻撃アイテム", () => {
   it("収納画面に使用前のダメージ量が表示され、実際の威力もその通りになる", async () => {
@@ -22,6 +22,8 @@ describe("固定ダメージの全体攻撃アイテム", () => {
     // depth=5 → bombPower(5) = 40 + 5*4 = 60
     const game = baseGame({ phase: "battle", crew: [crew], enemies: [enemy], turnIdx: 0, depth: 5, bag: [torpedo], bagOpen: true });
     const { container } = await renderGame({ game });
+    openItemsTab(container);
+    await flush();
 
     const cell = byContainsText(container, "小型魚雷", ".sd-cell");
     expect(cell, "小型魚雷のセルが見つからない").toBeTruthy();
