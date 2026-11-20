@@ -763,10 +763,27 @@ const rookieMercy = (depth) => (depth <= 30 ? 0.40 : depth >= 100 ? 1 : 0.40 + (
 const BOSS_MERCY_BY_ZONE = [0.4, 0.42, 0.46, 1];
 const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
 
-function makeEnemy(bookId, depth) {
+// レビュー指摘(2026-11-19): ランダム編成が8人まで増えても敵の強さは常に一定だったため、
+// 「編成拡大するほど、敵がこちらの手番の間に一度も反撃できずに溶ける」状態になっていた
+// (1ターンに動けるクルーの数が増える一方、敵の数・強さは深度だけで決まり編成人数を
+// 一切見ていなかったのが原因)。ATK/DEFはそのままに、HPだけ編成人数に応じて補正する
+// (1体を倒すために必要な手数を人数に揃えることが目的で、1発あたりの被害は変えない)。
+// 指数1.6は線形(比例)よりわざと強め: 線形補正ではparty=8のTTKがparty=3の7割程度にしか
+// 届かず「編成を増やすほど結局ちょっと楽になる」が残ったため、「編成拡大しただけでは
+// 簡単に上回れない」(むしろ無投資の8人は無投資の3人より少し硬いくらい)を狙って指数を
+// 上げた。装備・スキルでの火力投資をすれば従来通りちゃんと勝てるようになる想定
+// (スキルツリーの追加でいつでも再調整できるので、まずは硬めに振っておく)。
+// scripts/sim-depth-balance.mjs で party=3/5/8 のTTK(1体を倒すまでのラウンド数)を
+// 比較し、無投資の8人が無投資の3人と同等以上のTTKになることを確認済み。
+// 人魚の祝福の重ねがけ(mermaidBond等)はここでは一切変更しない — 難しさの調整は
+// 敵側のHPで行い、プレイヤー側の強力な立ち回り(祝福の重ねがけ)を弱める形は取らない。
+const enemyScale = (crewSize) => Math.max(1, ((crewSize || PARTY_BASE) / PARTY_BASE) ** 1.6);
+const livingCrewCount = (crew) => (crew || []).filter(Boolean).length;
+
+function makeEnemy(bookId, depth, crewSize) {
   const b = ENEMY_BOOK[bookId];
   const mercy = rookieMercy(depth);
-  const hp = Math.round((22 + depth * 9) * b.hpK * rnd(0.92, 1.08) * mercy);
+  const hp = Math.round((22 + depth * 9) * b.hpK * rnd(0.92, 1.08) * mercy * enemyScale(crewSize));
   const atk = Math.round((5 + depth * 1.05) * b.atkK * mercy);
   // 装甲(def)もHP/ATKと同じ手加減(mercy)の対象にする。以前はHP/ATKだけ手加減され、
   // defは常に100%のままだった。ダメージ計算(strike())はdefを「割合」ではなく「固定値の
@@ -782,12 +799,12 @@ function makeEnemy(bookId, depth) {
     scanned: false, paralyzed: 0, paralyzeImmune: 0, burning: 0, exposed: 0, anomaly: false, boss: false,
   };
 }
-function makeAnomaly(depth) {
+function makeAnomaly(depth, crewSize) {
   // 異常個体(レアキャラ)は元々rookieMercyの対象外で、通常敵が手加減で80〜150程度に
   // 抑えられている中、異常個体だけ無手加減(深度25で370)のまま出ていた。「レアキャラの
   // 体力が全然減ってない」という報告の直接原因だったため、通常敵と同じmercyを適用する。
   const mercy = rookieMercy(depth);
-  const hp = Math.round((70 + depth * 12) * mercy);
+  const hp = Math.round((70 + depth * 12) * mercy * enemyScale(crewSize));
   const zi = zoneOf(depth);
   const A = ANOMALIES[zi];
   return {
@@ -796,11 +813,11 @@ function makeAnomaly(depth) {
     anomaly: true, fleeIn: 3, scanned: true, paralyzed: 0, paralyzeImmune: 0, burning: 0, exposed: 0, boss: false,
   };
 }
-function makeBoss(depth) {
+function makeBoss(depth, crewSize) {
   const z = zoneOf(depth);
   const B = ZONES[z].boss;
   const mercy = bossMercy(depth);
-  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45) * mercy);
+  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45) * mercy * enemyScale(crewSize));
   return {
     id: uid(), bookId: B.id, name: B.name, asset: B.asset,
     // defもmakeEnemyと同じ理由でmercyの対象にする(理由はmakeEnemy側のコメント参照)。
@@ -819,7 +836,7 @@ function makeBoss(depth) {
   };
 }
 
-function encounterFor(depth) {
+function encounterFor(depth, crewSize) {
   const z = ZONES[zoneOf(depth)];
   const l = layerOf(depth);
   // 階層が進むごとに図鑑の下位→上位個体が順に解放される(10階層で全10体)
@@ -832,8 +849,8 @@ function encounterFor(depth) {
   // と同じ2026-11-06のシミュレータ調整。詳細は rookieMercy のコメント参照)。
   const soloChance = Math.max(0, Math.min(1, (48 - depth) / 16));
   if (Math.random() < soloChance) count = 1;
-  const list = Array.from({ length: count }, () => makeEnemy(pick(avail), depth));
-  if (Math.random() < 0.07) list.push(makeAnomaly(depth)); // 7%で異常個体
+  const list = Array.from({ length: count }, () => makeEnemy(pick(avail), depth, crewSize));
+  if (Math.random() < 0.07) list.push(makeAnomaly(depth, crewSize)); // 7%で異常個体
   return list;
 }
 
@@ -947,12 +964,17 @@ const SKILL_TREE = [
   ...(() => {
     const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
     const COST = [5, 7, 9, 12, 15, 19, 23, 28];
+    // id は n===1 だけ "carryFloor"(接尾辞なし)という特別な形になっているため、
+    // reqを単純に `carryFloor${n-1}` で組むと n===2 の時だけ存在しない id
+    // "carryFloor1" を指してしまい、回収の余裕II以降が永久に前提未達成(=習得不可能)
+    // になっていた(実バグ。idOf() で両者の命名を揃えて参照する)。
+    const idOf = (n) => (n === 1 ? "carryFloor" : `carryFloor${n}`);
     return ROMAN.map((roman, i) => {
       const n = i + 1;
       return {
-        id: n === 1 ? "carryFloor" : `carryFloor${n}`,
+        id: idOf(n),
         name: `回収の余裕${roman}`, cat: "継承", cost: COST[i],
-        req: n === 1 ? null : `carryFloor${n - 1}`,
+        req: n === 1 ? null : idOf(n - 1),
         desc: `全滅時の持ち帰り枠が常に +1 される(合計 +${n})。`,
         struct: { carryBonus: 1 },
       };
@@ -2045,6 +2067,10 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-forge-tile.maxed { opacity: .72; }
 .sd-forge-tile .ft-nm { font-size: 11px; font-weight: 700; line-height: 1.25;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+/* 2026-11-21: 同じ名前の武器が複数並ぶと見分けがつかない(レビュー指摘)ため、
+   アイコン+名前だけだった一覧にステータスの要約を1行追加した。 */
+.sd-forge-tile .ft-stat { font-family: var(--mono); font-size: 11px; color: var(--ink-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
 .sd-forge-tile .ft-lv { font-family: var(--mono); font-size: 11px; color: var(--amber); letter-spacing: .03em; }
 .sd-forge-tile .ft-lv.maxed { color: var(--ink-dimmer); }
 .sd-forge-tile .ft-bar { width: 100%; height: 4px; background: rgba(0,0,0,.5); border-radius: 3px; overflow: hidden; }
@@ -2540,13 +2566,17 @@ function Cell({ item, onClick, on, actionLabel, hint, sub }) {
 }
 
 // 装備画面の「遺物」一覧用。2026-11-11、「遺物はアイコンだけにして、長押ししたら
-// 効果を見せるように」という要望を受けて新設。短押しは何もせず(遺物は装備画面からは
-// 着脱できない一回限りの力のため)、長押しだけで名前・効果をツールチップ表示する。
-function RelicIconTile({ relic, onLongPress }) {
+// 効果を見せるように」という要望を受けて新設。長押しで名前・効果をツールチップ表示する。
+// 2026-11-21: 以前は短押しも無視していたが、遺物枠は基本1つしかなく、新しい遺物を
+// 見つけても枠が埋まっていると収納に回されるだけで「変更できない」という報告を受け、
+// 短押し(長押しが発火していない時だけ)で収納へ戻せるようにした。戻せば収納側から
+// 別の遺物を選んで装着でき、実質的な「変更」が成立する。
+function RelicIconTile({ relic, onLongPress, onUnequip }) {
   const lp = useLongPress(() => onLongPress(relic));
   return (
-    <button className="sd-forge-fuel-tile" aria-label={relic.name}
-      {...lp.props} onClick={(e) => e.preventDefault()}>
+    <button className="sd-forge-fuel-tile" aria-label={relic.name} title="タップで外す"
+      {...lp.props}
+      onClick={(e) => { e.preventDefault(); if (!lp.fired.current) onUnequip(relic); }}>
       <Icon assetId={relic.asset} size={30} color={rarityOf(relic.rarity).color} />
     </button>
   );
@@ -2792,9 +2822,19 @@ function itemScore(it) {
   if (it.kind === "item") return 10 + ri2;
   return ri2 * 100 + it.hp + it.atk * 2 + it.def * 3;
 }
+// 遺物枠(relicN)が埋まっている時、拾った・選んだ遺物は s.relics ではなく kind:"relic"
+// のまま s.bag へ回される(takePure/pickRelicChoice 参照)。この「収納に紛れ込んだ遺物」
+// も含めて集めないと、帰還・全滅・最終ボス撃破の確定処理が集計する強化素材から漏れ、
+// かつ下のallSalvageで除外されないと個別アイテムとして倉庫に持ち帰れてしまう実バグになる
+// (レビュー指摘: 「帰還の際になぜか遺物が倉庫に収納される」「ラスボスを倒すと記憶結晶が
+// 倉庫に格納される」。関連: relicN の基礎値は1のため、2つ目以降の遺物は常にこの経路を通る)。
+const allRelics = (s) => [...(s?.relics || []), ...(s?.bag || []).filter((it) => it.kind === "relic")];
 // starter:true(潜航開始時に無料で渡した救命キット等)は持ち帰り対象から除外する。
 // 除外しないと「スキルで開始時アイテムを増やし、1戦もせず即帰還する」を繰り返すだけで
 // 無限にアイテムを船へ溜め込める抜け道になってしまう(潜航中に使う分には引き続き自由)。
+// kind:"relic"(遺物枠が埋まっていて収納に紛れ込んだ遺物)も、上のallRelics経由で
+// 強化素材に変換される専用の扱いのため、ここでは除外する(除外しないと帰還のたびに
+// 「なぜか遺物が倉庫に収納される」実バグになる)。
 //
 // 実バグ(一括ロスト)修正: 以前はここに existingStorage を含めておらず、帰還・全滅の
 // 確定処理が持ち帰り候補の結果でそのまま meta.carried を丸ごと上書きしていたため、
@@ -2809,7 +2849,7 @@ const allSalvage = (s, existingStorage = []) => [
   ...s.crew.filter(Boolean).map((c) => c.gear).filter(Boolean),
   ...s.crew.filter(Boolean).map((c) => c.weapon).filter(Boolean),
   ...s.bag,
-].filter((it) => !it.starter);
+].filter((it) => !it.starter && it.kind !== "relic");
 function recommendCarry(s, carryN) {
   const byScore = (a, b) => itemScore(b) - itemScore(a);
   return allSalvage(s).sort(byScore).slice(0, carryN).map((it) => it.id);
@@ -3384,7 +3424,8 @@ export default function StillDepths() {
   // 「準備」フェーズから「戦闘を開始する」を押した時にも同じ処理を使う。
   function startBattlePhase(s0, kind) {
     let s = { ...s0, phase: "battle" };
-    s.enemies = kind === "boss" ? [makeBoss(s.depth)] : encounterFor(s.depth);
+    const crewSize = livingCrewCount(s.crew);
+    s.enemies = kind === "boss" ? [makeBoss(s.depth, crewSize)] : encounterFor(s.depth, crewSize);
     registerSeen(s.enemies, s.depth);
     // 残響レンズ: 開幕で全弱点を看破(veiled中の個体の擬態も見抜く。表示上は弱点が
     // 見えているのに実際は耐性扱いのまま、という矛盾を避けるため veiled も同時に解く)。
@@ -3681,7 +3722,7 @@ export default function StillDepths() {
         const maxS = e.final ? 2 : 1;
         if (e.hp < e.maxHp * (e.summoned === 0 ? 0.55 : 0.25) && e.summoned < maxS && enemies.filter((x) => x.hp > 0).length < 3) {
           e.summoned += 1;
-          enemies = [...enemies, ...e.summons.map((id) => makeEnemy(id, s.depth))];
+          enemies = [...enemies, ...e.summons.map((id) => makeEnemy(id, s.depth, livingCrewCount(crew)))];
           s = pushLog(s, e.summonLine, true);
           setG({ ...s, enemies, crew }); await sleep(400);
           s = gRef.current; enemies = s.enemies.map((x) => ({ ...x })); crew = s.crew.map((c) => c ? { ...c } : c);
@@ -3805,8 +3846,9 @@ export default function StillDepths() {
   function finalizeLost(s0) {
     const s = s0 || gRef.current;
     // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
-    // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。
-    const relicGain = (s.relics || []).reduce((sum, r) => sum + relicMaterialValue(r), 0);
+    // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
+    // 紛れ込んだ遺物(allRelics参照)も必ず含める(含めないと帰還時と同じ一括ロストになる)。
+    const relicGain = allRelics(s).reduce((sum, r) => sum + relicMaterialValue(r), 0);
     setMeta((prev) => {
       const m2 = {
         ...prev, deaths: prev.deaths + 1, bestDepth: Math.max(prev.bestDepth, s.depth),
@@ -3904,15 +3946,39 @@ export default function StillDepths() {
       // 初回判定する。
       const firstClear = zone >= 10 ? (meta?.clears || 0) === 0 : zone >= (meta?.checkpoint || 1);
       if (zone >= 10) {
-        const keep = [
-          ...s.crew.filter(Boolean).flatMap((c) => [c.gear, c.weapon]).filter(Boolean),
-          ...(s.relics || []), ...s.bag, ...drops,
-        ].sort((a, b) => (b.locked ? 1 : 0) - (a.locked ? 1 : 0));
+        // 最終海域(ラスボス)撃破時は、通常の帰還/全滅(allSalvage・NewGameReviewOverlay・
+        // finalizeLost)と別のコードパスで直接 meta.carried を確定しており、ここだけ
+        // 2つの実バグがあった。
+        // ① 既存の船内ストレージ(meta.carried)を混ぜずに今回の潜航分だけの配列で丸ごと
+        //    上書きしていた(=ゲームをクリアするたびに既存ストレージが一括ロストする)。
+        //    さらに上限を「ストレージ持出枠」carryN(潜航開始時に持ち出せる数、最大9)に
+        //    していたが、ここは倉庫の総容量 storageN(他の帰還経路と同じ)であるべきだった。
+        // ② 遺物・記憶結晶(残響片アイテム)を、拾った時の自動変換(relicMaterialValue /
+        //    meta.shards への変換)を経由せずそのまま倉庫へ個別アイテムとして入れていた
+        //    (レビュー指摘: 「ラスボスを倒すと記憶結晶が倉庫に格納されてしまう」
+        //    「帰還の際に遺物が倉庫に収納される」と同根。遺物枠が埋まっていると拾った
+        //    遺物は s.relics ではなく kind:"relic" のまま s.bag に残る点も allRelics で
+        //    合わせて拾う)。
         setMeta((prev) => {
+          const pool = [
+            ...s.crew.filter(Boolean).flatMap((c) => [c.gear, c.weapon]).filter(Boolean),
+            ...s.bag, ...drops,
+          ];
+          const relicGain = allRelics({ relics: s.relics, bag: pool }).reduce((sum, r) => sum + relicMaterialValue(r), 0);
+          const shardGain = pool.filter((it) => CONSUMABLES[it.itemId]?.kind === "shards")
+            .reduce((sum, it) => sum + (CONSUMABLES[it.itemId].shardValue || 1), 0);
+          const carrySlotGain = pool.filter((it) => CONSUMABLES[it.itemId]?.kind === "carrySlot").length;
+          const leftover = pool.filter((it) =>
+            it.kind !== "relic" && !["shards", "carrySlot"].includes(CONSUMABLES[it.itemId]?.kind));
+          const carried = [...(prev.carried || []), ...leftover]
+            .sort((a, b) => itemScore(b) - itemScore(a))
+            .slice(0, storageN);
           const m2 = {
             ...prev, clears: prev.clears + 1,
-            bestDepth: 100, carried: keep.slice(0, carryN + 1),
-            shards: (prev.shards || 0) + (firstClear ? 10 : 2),
+            bestDepth: 100, carried,
+            shards: (prev.shards || 0) + (firstClear ? 10 : 2) + shardGain,
+            forgeMaterial: (prev.forgeMaterial || 0) + relicGain,
+            carrySlots: (prev.carrySlots || 1) + carrySlotGain,
           };
           saveMeta(m2);
           return m2;
@@ -5574,10 +5640,21 @@ export default function StillDepths() {
                 着脱できないため、戦闘中に見せても確認のしようがなく意味が薄い)。 */}
             {g.phase !== "battle" && (g.relics || []).length > 0 && (<>
               <div className="sd-lab">遺物 ({g.relics.length}/{relicN})</div>
-              <div className="sd-sub" style={{ margin: "2px 0 8px" }}>長押しで効果を表示</div>
+              <div className="sd-sub" style={{ margin: "2px 0 8px" }}>長押しで効果を表示 ・ タップで外す</div>
               <div className="sd-forge-fuel-grid">
                 {g.relics.map((r) => (
-                  <RelicIconTile key={r.id} relic={r} onLongPress={(rr) => setSkillTip({ name: rr.name, desc: rr.desc, tag: "遺物" })} />
+                  <RelicIconTile key={r.id} relic={r}
+                    onLongPress={(rr) => setSkillTip({ name: rr.name, desc: rr.desc, tag: "遺物" })}
+                    onUnequip={(rr) => setG((s) => {
+                      // 連打で二重に外すイベントが走っても、まだ装着中の時だけ実行する
+                      if (!(s.relics || []).some((x) => x.id === rr.id)) return s;
+                      if (s.bag.length >= bagCap) return pushLog(s, "収納がいっぱいで、遺物を外せません。「装備」から不要な物を破棄してください。");
+                      return refreshHp(pushLog({
+                        ...s,
+                        relics: s.relics.filter((x) => x.id !== rr.id),
+                        bag: [...s.bag, rr],
+                      }, `遺物「${rr.name}」を外した。収納から別の遺物を装着できます。`));
+                    })} />
                 ))}
               </div>
             </>)}
@@ -6225,8 +6302,23 @@ export default function StillDepths() {
             <div className="sd-grid" style={{ textAlign: "left" }}>
               {g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" hint={gearHint(d)} />)}
             </div>
+            {/* 2026-11-21レビュー指摘: 収納が満杯のまま主の戦利品が残っていると、
+                takeAllGo() が回収し切れずに drops が空にならず、次の海域へ進めなくなって
+                いた(このカードには「置いて進む」に相当する逃げ道が元々無かった)。
+                満杯の時だけ、収納を整理できる導線と、置いていく選択肢を追加で出す。 */}
+            {g.full && (
+              <div className="sd-note">
+                収納が満杯で、主の戦利品を回収しきれません。「装備を整理する」で不要な物を破棄するか、置いて進んでください。
+              </div>
+            )}
             <div className="sd-rows" style={{ justifyContent: "center" }}>
+              {g.full && (
+                <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>装備を整理する</button>
+              )}
               <button className="sd-btn pri" onClick={() => { showInterstitial("zoneClear"); takeAllGo(); }}>さらに深くへ ↓</button>
+              {g.full && (
+                <button className="sd-btn sm" onClick={() => { showInterstitial("zoneClear"); leaveNow(); }}>置いて進む</button>
+              )}
             </div>
           </div>
           </div>
@@ -6328,8 +6420,9 @@ function NewGameReviewOverlay({ g, meta, storageN, onClose, onConfirm }) {
   // 含める(含めないと、帰還のたびに既存ストレージが丸ごと消える一括ロストになる)。
   const existingStorage = meta?.carried || [];
   const salvage = allSalvage(g, existingStorage);
-  // 遺物は持ち帰り候補に出てこない(帰還すると自動で強化素材に変わるため)。
-  const relicMaterialGain = (g.relics || []).reduce((sum, r) => sum + relicMaterialValue(r), 0);
+  // 遺物は持ち帰り候補に出てこない(帰還すると自動で強化素材に変わるため)。遺物枠が
+  // 埋まって収納に紛れ込んだ遺物(allRelics参照)も必ず含める。
+  const relicMaterialGain = allRelics(g).reduce((sum, r) => sum + relicMaterialValue(r), 0);
   // 初期値は推奨(ロック品優先)。死亡時の持ち帰り選択画面と同じ操作感に揃える。
   // 船内ストレージは種類を問わない共通プール(storageN)として数える。
   const [pick, setPick] = useState(() => recommendStorage(g, storageN, existingStorage));
@@ -7353,10 +7446,19 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
                 {gearList.map((g) => {
                   const level = g.forgeLv || 0;
                   const maxed = level >= FORGE_LV_MAX;
+                  // 「同じ名前の武器が並んでいるとどれを強化したいか分からない」という
+                  // レビュー指摘への対応。アイコンをレア度の色にし、HP/攻/防の要約を
+                  // 1行添えて、名前が同じでも個体を見分けられるようにする。
+                  const statShort = [
+                    g.hp ? `HP${g.hp}` : null,
+                    g.atk ? `攻${g.atk}` : null,
+                    g.def ? `防${g.def}` : null,
+                  ].filter(Boolean).join(" ");
                   return (
                     <button key={g.id} className="sd-forge-tile" onClick={() => pickGear(g.id)}>
-                      <Icon assetId={g.asset} size={36} color={maxed ? "var(--ink-dimmer)" : "var(--cyan)"} />
+                      <Icon assetId={g.asset} size={36} color={maxed ? "var(--ink-dimmer)" : rarityOf(g.rarity).color} />
                       <div className="ft-nm">{g.name}</div>
+                      {statShort && <div className="ft-stat">{statShort}</div>}
                       <div className={`ft-lv ${maxed ? "maxed" : ""}`}>{maxed ? "上限" : `Lv ${level}/${FORGE_LV_MAX}`}</div>
                       <div className="ft-bar"><i style={{ width: `${(level / FORGE_LV_MAX) * 100}%` }} /></div>
                     </button>

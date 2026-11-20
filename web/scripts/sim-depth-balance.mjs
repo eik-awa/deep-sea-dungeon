@@ -81,12 +81,19 @@ const rookieMercy = (depth) => (depth <= 30 ? 0.40 : depth >= 100 ? 1 : 0.40 + (
 const zoneOf = (depth) => Math.min(9, Math.floor((depth - 1) / 10));
 const layerOf = (depth) => ((depth - 1) % 10) + 1;
 
-function makeEnemy(depth) {
+// 2026-11-21: 実機と同期。ランダム編成が8人まで増えても敵のHPが一定だと、1ターンに
+// 動けるクルー数だけ倒すまでの手数が縮む(TTKが人数にほぼ反比例して縮む)ため、party=3
+// を基準にHPだけ編成人数に応じて補正する(ATK/DEFは変えない=1発の被害は変えない)。
+// 指数1.6は線形より強め: 「編成拡大しただけでは簡単に上回れない」(無投資の8人が
+// 無投資の3人と同等以上のTTKになる)ことをこのシミュレータで確認して決めた値。
+const PARTY_BASE_ENEMY = 3;
+const enemyScale = (partySize) => Math.max(1, ((partySize || PARTY_BASE_ENEMY) / PARTY_BASE_ENEMY) ** 1.6);
+function makeEnemy(depth, partySize) {
   const n = ri(0, Math.min(9, 2 + layerOf(depth))); // 図鑑の解放順を大まかに模す
   const zi = zoneOf(depth);
   const hpK = HP_TIER[n], atkK = ATK_TIER[n], defBase = DEF_TIER[n] + Math.floor(zi / 3);
   const mercy = rookieMercy(depth);
-  const hp = Math.round((22 + depth * 9) * hpK * rnd(0.92, 1.08) * mercy);
+  const hp = Math.round((22 + depth * 9) * hpK * rnd(0.92, 1.08) * mercy * enemyScale(partySize));
   const atk = Math.round((5 + depth * 1.05) * atkK * mercy);
   // defもmercyの対象にする(実機と同期。理由はStillDepths.jsx側のmakeEnemyコメント参照:
   // defは固定値減算なのでHP/ATKだけ手加減してもTTKがあまり縮まらなかった)。
@@ -100,15 +107,15 @@ function makeEnemy(depth) {
 // 海域4のボス(深度40)から通常の強さに戻す。
 const BOSS_MERCY_BY_ZONE = [0.4, 0.42, 0.46, 1];
 const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
-function makeBoss(depth) {
+function makeBoss(depth, partySize) {
   const z = zoneOf(depth);
   const mercy = bossMercy(depth);
-  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45) * mercy);
+  const hp = Math.round((22 + depth * 9) * (3.4 + z * 0.45) * mercy * enemyScale(partySize));
   const atk = Math.round((5 + depth * 1.05) * 1.35 * mercy);
   const def = Math.round((3 + z * 2) * mercy);
   return { hp, maxHp: hp, atk, def, boss: true };
 }
-function encounterFor(depth) {
+function encounterFor(depth, partySize) {
   const zi = zoneOf(depth);
   const l = layerOf(depth);
   let count = l <= 2 ? ri(1, 2) : l <= 8 ? 2 : ri(2, 3);
@@ -117,7 +124,7 @@ function encounterFor(depth) {
   // 単体戦率が100%→0%へなだらかに下がる確率的な移行にする(崖を無くす)。
   const soloChance = Math.max(0, Math.min(1, (48 - depth) / 16));
   if (Math.random() < soloChance) count = 1;
-  return Array.from({ length: count }, () => makeEnemy(depth));
+  return Array.from({ length: count }, () => makeEnemy(depth, partySize));
 }
 
 const AFF_W = 1.6, AFF_R = 0.5;
@@ -265,7 +272,7 @@ function simRun(partySize, levelBonusPct) {
     const battleNodes = nodeCount === 1 ? 1 : (Math.random() < 0.31 ? 3 : 2); // 中間ノードが戦闘になる確率
     for (let bi = 0; bi < battleNodes; bi++) {
       const isBoss = nodeCount === 1;
-      const enemies = isBoss ? [makeBoss(depth)] : encounterFor(depth);
+      const enemies = isBoss ? [makeBoss(depth, partySize)] : encounterFor(depth, partySize);
       const won = runBattle(party, enemies, items);
       if (!won) return depth - 1 + (bi > 0 ? 0.5 : 0); // この深度の途中で全滅
       // 勝利後、全快はしない(次戦に傷を持ち越す=実際のゲームと同じ)。ドロップ処理。
@@ -321,7 +328,7 @@ function diagnoseTTK(depth, partySize, levelBonusPct, trials) {
   for (let i = 0; i < trials; i++) {
     const party = makeParty(partySize, levelBonusPct);
     const items = { medkit: 1 };
-    const enemies = encounterFor(depth);
+    const enemies = encounterFor(depth, partySize);
     const scanState = { exposed: 0 };
     let round = 0;
     let firstKillRound = null;

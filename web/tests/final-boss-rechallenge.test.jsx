@@ -42,7 +42,7 @@ describe("最終海域(海域10)の再挑戦", () => {
     expect(container.textContent).toContain("再挑戦モード");
   });
 
-  it("最終ボスを2回目以降に倒した時は、残響片が初回の満額(10)ではなく再挑戦分(2)になる", async () => {
+  it("最終ボスを2回目以降に倒した時は、残響片が初回の満額(10)ではなく再挑戦分(2)+ボス自身の記憶結晶ドロップ(1)になる", async () => {
     const crew = makeCrewFixture({ type: "harpoon", atk: 999 });
     const game = baseGame({
       phase: "battle", crew: [crew], enemies: [finalBossFixture()], turnIdx: 0,
@@ -57,6 +57,13 @@ describe("最終海域(海域10)の再挑戦", () => {
     expect(container.textContent).toContain("境 界 を 越 え た");
     const meta = readMeta();
     expect(meta.clears, "周回クリア回数が加算されていない").toBe(2);
-    expect(meta.shards, "2回目以降の最終ボス撃破なのに初回と同じ満額の残響片が入っている").toBe(2);
+    // ボス撃破は常に記憶結晶(kind:shards、+1)を1個ドロップする(rollDrops参照)。
+    // 以前はここだけ通常の拾う処理(takePure)を経由せず、未回収の記憶結晶をそのまま
+    // 倉庫へ個別アイテムとして入れていた実バグがあった(レビュー指摘:「ラスボスを倒すと
+    // 記憶結晶が倉庫に格納されてしまう」)。修正後は他の経路と同じく即時に残響片へ
+    // 変換されるため、再挑戦分(2)+この+1で合計3になる。
+    expect(meta.shards, "2回目以降の最終ボス撃破なのに再挑戦分+記憶結晶ドロップの合計になっていない").toBe(3);
+    // 記憶結晶が個別アイテムのまま倉庫(meta.carried)に残っていないことも確認する。
+    expect((meta.carried || []).some((it) => it.itemId === "shard"), "記憶結晶が倉庫に個別アイテムとして残っている").toBe(false);
   });
 });
