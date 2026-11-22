@@ -22,18 +22,31 @@ describe("装備・収納画面のタブ/モード切り替えが画面下に集
     expect(byContainsText(actions, "戻る", "button"), "戻るボタンがフッター内に無い").toBeTruthy();
   });
 
-  it("2026-11-12: 装備/中身/交換/並び替えが1段の横並びで、幅が揃っている", async () => {
+  // 2026-11-22: 以前は装備タブの時だけ交換・並び替えがタブと同じ行に加わり、タブを切り替えるたびに
+  // ボタンの数・幅・位置が変わっていた(指摘「ボタンが別配置になるの使いづらい」)。1段目はタブ2つ、
+  // 2段目はそのタブの操作2つ(装備=交換/並び替え、中身=種類順/入手順)を、常に同じ位置に置く。
+  it("2026-11-22: 1段目はタブ2つ、2段目はタブごとの操作2つで、タブを切り替えても位置と幅が変わらない", async () => {
     const crew = makeCrewFixture();
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [crew], bag: [], bagOpen: true });
     const { container } = await renderGame({ game });
 
-    const actions = container.querySelector(".sd-fs-actions");
-    const row = [...actions.children].find((el) => el.textContent.includes("装備") && el.textContent.includes("並び替え"));
-    expect(row, "4つのボタンを含む横並びの行が見つからない").toBeTruthy();
-    const btns = [...row.querySelectorAll("button")];
-    expect(btns.length, "ボタンが4つ(装備/中身/交換/並び替え)揃っていない").toBe(4);
-    const widths = new Set(btns.map((b) => b.style.flex));
-    expect(widths.size, "ボタンの幅指定(flex)が揃っていない").toBe(1);
+    const rowsOf = () => {
+      const actions = container.querySelector(".sd-fs-actions");
+      return [...actions.children].filter((el) => el.tagName === "DIV");
+    };
+    let [tabs, tools] = rowsOf();
+    expect([...tabs.querySelectorAll("button")].map((b) => b.textContent.replace(/\d+\/\d+/, "").trim())).toEqual(["装備", "中身"]);
+    let toolBtns = [...tools.querySelectorAll("button")];
+    expect(toolBtns.map((b) => b.textContent.trim())).toEqual(["交換", "並び替え"]);
+    expect(new Set(toolBtns.map((b) => b.style.flex)).size, "操作ボタンの幅指定(flex)が揃っていない").toBe(1);
+
+    click(tabs.querySelectorAll("button")[1]); // 中身タブへ
+    await flush();
+    [tabs, tools] = rowsOf();
+    expect(tabs.querySelectorAll("button").length, "タブの行のボタン数が変わった").toBe(2);
+    toolBtns = [...tools.querySelectorAll("button")];
+    expect(toolBtns.map((b) => b.textContent.trim()), "中身タブの操作が同じ位置に出ていない").toEqual(["種類順", "入手順"]);
+    expect(new Set(toolBtns.map((b) => b.style.flex)).size).toBe(1);
   });
 
   it("装備交換モードをONのまま閉じて再度開くと、モードは解除されている", async () => {

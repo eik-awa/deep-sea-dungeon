@@ -29,13 +29,13 @@ describe("リワード広告の枠ごとの日次上限", () => {
     });
 
     // 2倍物資のオファーは復活の残り回数と無関係に出る(残り5回のまま)
-    expect(container.textContent).toContain("残り5回");
+    expect(container.textContent).toContain("本日あと5回");
   });
 
   it("既定(meta.rewardAd未設定)では復活は1日6回・2倍物資は1日5回使える", async () => {
     const game = baseGame({ phase: "spoils", eventDone: true, crew: [makeCrewFixture()], drops: [shardDrop] });
     const { container } = await renderGame({ game });
-    expect(container.textContent).toContain("残り5回");
+    expect(container.textContent).toContain("本日あと5回");
   });
 
   it("日次上限は端末のローカル日付ではなく JST の日付境界でリセットされる", async () => {
@@ -56,7 +56,7 @@ describe("リワード広告の枠ごとの日次上限", () => {
         game,
       });
       expect(staleDate.textContent, "前日(JST)分のカウントがリセットされていない")
-        .toContain("残り5回");
+        .toContain("本日あと5回");
     } finally {
       Date.now = origNow;
     }

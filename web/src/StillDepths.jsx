@@ -213,6 +213,15 @@ const RELIC_MIN_ZONE = {
   coilHeart: 3, starCore: 3, crewNet: 3,
 };
 const RELICS = RELICS_DATA.map((r) => ({ ...r, ...MESSAGES.relics[r.id] }));
+// 焼き入れ殻: 1撃で受けるダメージの上限(対象クルーの最大HPに対する割合)
+const TEMPERED_HULL_CAP = 0.8;
+// 電纜技師「連鎖放電」で通常の敵を麻痺させるターン数(ボスは1ターン固定)。2026-11-22 に2→1。
+// 2ターンだと3ターンごとに使うだけで一番強い敵がおよそ3ターン中2ターン動けず、道具監査
+// (scripts/sim-meta-progression.mjs --items)では電纜技師1人の勧誘で全海域+1.5〜1.9階層と、
+// ほかの職種・遺物より突出していた。1ターンで+0.1〜0.6階層(ほかと同じ範囲)になった。
+const CABLER_PARALYZE_TURNS = 1;
+// 乗員通信網: 戦闘不能が出るたびの攻撃力上昇の上限(合計)
+const CREW_NET_CAP = 0.6;
 // 遺物: id ごとの個別画像(./assets/relics/<relicId>.webp)があればそれを、
 // 無ければ共通の Gem アイコン/画像にフォールバックする(creatures と同じ考え方)。
 // 先に全 id を共通アイコンで登録しておくことで、専用画像が無い間も Icon が
@@ -241,6 +250,31 @@ const CONSUMABLES_DATA = {
 };
 const CONSUMABLES = Object.fromEntries(Object.entries(CONSUMABLES_DATA).map(([id, c]) =>
   [id, { ...c, ...MESSAGES.consumables[id] }]));
+// 異層コアで増やせる持出枠(meta.carrySlots)の上限。2026-11-21 まで上限が無く、メタ進行込みの
+// シミュレーションではクリア時点で中央値154枠に達し、倉庫(50)を毎回丸ごと持ち出せる=
+// 持出枠という制約そのものが消えていた。基礎1+コア4=5で頭打ちにし(スキル「回収の余裕」の
+// +8と合わせて最大13)、上限後のコアは鍛冶の強化素材に変換して、拾う価値(と2倍物資広告の
+// 価値)を残す。残響片(スキルツリー通貨)に変換する案はシミュレーションで進行が大きく早まり
+// (異常個体は7%の戦闘で出るため、残響片の主な入手源になってしまう)、採用しなかった。
+// 既に上限を超えている既存セーブの値は減らさない(遡って取り上げない)。
+const CARRY_SLOT_MAX = 5;
+// 異常個体を捕獲した時に落とす記憶結晶(残響片1個ぶん)の数。スキル解放の通貨はなるべく渋くする方針
+// (2026-11-21 指示)なので、以前の「捕獲時に残響片+1」と同じ量のまま、広告で増やせる形にだけ変えた。
+const ANOMALY_SHARD_DROPS = 1;
+// 通常戦闘(ボス・異常個体を除く)の勝利時に記憶結晶が1つ混ざる確率
+const BATTLE_SHARD_CHANCE = 0.03;
+const CORE_OVERFLOW_MATERIAL = 3;
+function applyCores(m, count = 1) {
+  let carrySlots = m.carrySlots || 1, forgeMaterial = m.forgeMaterial || 0, slotGain = 0, materialGain = 0;
+  for (let i = 0; i < count; i++) {
+    if (carrySlots < CARRY_SLOT_MAX) { carrySlots += 1; slotGain += 1; }
+    else { forgeMaterial += CORE_OVERFLOW_MATERIAL; materialGain += CORE_OVERFLOW_MATERIAL; }
+  }
+  return { meta: { ...m, carrySlots, forgeMaterial }, slotGain, materialGain };
+}
+const coreLogText = (name, m) => ((m?.carrySlots || 1) < CARRY_SLOT_MAX
+  ? `${name}を回収した。持出枠が永続的に+1された。`
+  : `${name}を回収した。持出枠は上限(${CARRY_SLOT_MAX})のため、強化素材+${CORE_OVERFLOW_MATERIAL}に変換した。`);
 // 固定ダメージの全体攻撃(小型魚雷等、kind:"bomb")の威力。敵全体に一律・確定でこの数値を
 // 与える(命中判定・弱点補正なし)。以前は 22+depth*2 と控えめで、ターン+アイテムを
 // 消費する割に見劣りし使い所が少なかったため、底上げした。深度による伸びも大きくして
@@ -261,15 +295,18 @@ const _K = DMG.KIN, _T = DMG.THR, _E = DMG.EM, _S = DMG.SON, _B = DMG.BIO;
 // [slug, 和名, 弱[], 耐[], メモ, opts?{p,b,dr,st,def,hp,atk,mad}]
 const ZONE_CREATURES = [
   [ // Z1 薄明層 — まだ普通の深海魚
+    // 2026-11-22: 弱点が熱量に偏っていた(10体中5体＋主が熱量弱点、徹甲は4体＋主が耐性)ため、
+    // 熱核技師がいると海域1だけ極端に楽だった。櫛水母を生体、白皙エビを音響、主を電磁・音響にして
+    // 弱点を徹甲3・熱量3・電磁3・音響3・生体1にならした。
     ["lanternfish","提灯魚",[_K],[_B],"額の擬似餌で小魚を釣る、ごく普通の待ち伏せ型。"],
     ["hatchetfish","斧頭魚",[_T],[],"銀の薄い体、真上を向いた望遠鏡の目。"],
     ["viperfish","毒牙魚",[_K,_E],[],"閉じない牙で獲物を口の外から貫く。"],
     ["driftjelly","浮遊クラゲ",[_T,_E],[_K],"発光細胞を並べ水流に漂う。触れると刺胞が弾ける。"],
     ["glassSquid","硝子烏賊",[_S],[_K],"透明な体、内臓だけが宙に浮いて見える。"],
-    ["combJelly","櫛水母",[_T],[_S],"8列の繊毛が虹色に走る。"],
+    ["combJelly","櫛水母",[_B],[_S],"8列の繊毛が虹色に走る。"],
     ["krillSwarm","微生物群",[_S,_T],[_K],"単体は無害。危機に一つの塊として振る舞う。"],
     ["bristlemouth","剛毛口",[_K],[],"海で最も数の多い脊椎動物。口に発光点の列。"],
-    ["paleShrimp","白皙エビ",[_T],[_B],"色素を失った甲殻。光を嫌う。"],
+    ["paleShrimp","白皙エビ",[_S],[_B],"色素を失った甲殻。光を嫌う。"],
     ["siphonChain","管水母鎖",[_E],[_K],"数百個体が一本の鎖を成す群体。端が見えない。",{mad:1}],
   ],
   [ // Z2 珊瑚礁址 — 数体は「様子がおかしい」
@@ -433,7 +470,7 @@ const ZONES = [
     terrain: "kelp",
     bg: { top: [16, 40, 58], mid: [8, 26, 42], deep: [3, 10, 20], accent: "79,214,232", light: 0.55 },
     motes: { color: [150, 220, 235], mode: "rise", density: 26 },
-    boss: { id: "bossKraken", name: "薄明の触手体", asset: "bossKraken", weak: [DMG.THR, DMG.EM], resist: [DMG.KIN], summons: ["driftjelly","krillSwarm"], chargeLine: "触手が水を巻き込んでいく……", bigLine: "渦潮の締め上げ!!", summonLine: "水中に群れが呼び寄せられた!" },
+    boss: { id: "bossKraken", name: "薄明の触手体", asset: "bossKraken", weak: [DMG.EM, DMG.SON], resist: [DMG.KIN], summons: ["driftjelly","krillSwarm"], chargeLine: "触手が水を巻き込んでいく……", bigLine: "渦潮の締め上げ!!", summonLine: "水中に群れが呼び寄せられた!" },
   },
   {
     name: "珊瑚礁址", en: "REEF RUINS", depth: "-600m",
@@ -572,6 +609,7 @@ function rollRarity(luck = 0, field = "weight", depth = 50) {
 
 // クルーは基礎ステータスのみ(永続レベルは廃止。[[roguelike-redesign]] によりダイブ毎の
 // ランダム編成へ転換したため、名簿(type)側に育成値を持たせる意味が無くなった)。
+const CREW_DEPTH_GROWTH = 0.025;
 function makeCrew(depth, opts = {}) {
   const typeId = opts.type || pick(Object.keys(CREW_TYPES));
   const t = CREW_TYPES[typeId];
@@ -579,7 +617,14 @@ function makeCrew(depth, opts = {}) {
   // (名簿の水増しをやめているため)。
   const rar = rarityOf(opts.rarity || "std");
   const idx = rarityIdx(rar.id);
-  const scale = 1 + (depth - 1) * 0.05;
+  // 深度による底上げ(救難信号で勧誘したクルーだけが対象。出航時の編成は常に深度1で作る)。
+  // 2026-11-21: 以前は深度1ごとに+5%で、海域7では基礎の約4倍・海域10では約5.5倍になり、
+  // 深度1の能力のままの出航メンバーとの差が大きすぎた。シミュレーション
+  // (scripts/sim-meta-progression.mjs --items)では、壁で止まっている時に医療士を1人勧誘
+  // するだけで海域7の突破率が約1〜2%→20%に跳ね、電纜技師1人で全海域+2.3〜2.8階層進めた
+  // (救難信号を引けるかどうかの運で壁が消える)。伸びを半分(+2.5%)にした。全体のクリアまでの
+  // 潜航回数はほぼ変わらず、勧誘1回の当たり外れの振れ幅だけが小さくなる。
+  const scale = 1 + (depth - 1) * CREW_DEPTH_GROWTH;
   const maxHp = Math.round(t.hp * rar.mult * scale);
   const band = gearBandOf(depth); // 見た目は発見した海域帯(浅/中/深)で変わる
   return {
@@ -709,8 +754,17 @@ function makeRelic(owned = [], opts = {}) {
   const zi = opts.depth != null ? zoneOf(opts.depth) : 9;
   const pool = RELICS.filter((r) => !owned.some((o) => o.relicId === r.id) && (RELIC_MIN_ZONE[r.id] || 0) <= zi);
   if (pool.length === 0) return null;
+  // 2026-11-21 難易度調整: 以前の luck>0 は「レア度の高い順に並べた上位3つから選ぶ」だったため、
+  // 残骸の3択・ボス報酬・開始時の遺物はほぼ毎回同じ上位5種(全15種中)しか出ず、ビルドが
+  // 固定化していた(海域7以降は焼き入れ殻が残骸の3択に56%で出ていた)。上位固定ではなく、
+  // レア度が高いほど重みが増えるだけの重み付き抽選にして、全種が出得るようにする。
   const r = opts.luck > 0
-    ? pool.sort((a, b) => rarityIdx(b.rarity) - rarityIdx(a.rarity))[ri(0, Math.min(2, pool.length - 1))]
+    ? (() => {
+      const ws = pool.map((x) => 1 + opts.luck * rarityIdx(x.rarity) * 0.5);
+      let roll = Math.random() * ws.reduce((a, b) => a + b, 0);
+      for (let i = 0; i < pool.length; i++) { roll -= ws[i]; if (roll <= 0) return pool[i]; }
+      return pool[pool.length - 1];
+    })()
     : pick(pool);
   return { id: uid(), kind: "relic", relicId: r.id, name: r.name, desc: r.desc, rarity: r.rarity, asset: r.id };
 }
@@ -754,14 +808,41 @@ function makeConsumable(idOverride, opts = {}) {
 // (海域3は体力150くらいが良い)」という報告があり、平らな底の値を32%→40%へ微調整。
 // 深度25時点の通常戦TTKは2.3→2.9ラウンド(崖の修正前は4.1ラウンドだったので、
 // そこへ戻るほどではない)。
-const rookieMercy = (depth) => (depth <= 30 ? 0.40 : depth >= 100 ? 1 : 0.40 + (depth - 30) * ((1 - 0.40) / 70));
+// 2026-11-21: 「ダンジョンローグ並みに、クリアまで1か月以上かかる」ことを目標に、到達値を深度100で
+// 1.0倍→1.4倍(ROOKIE_MERCY_END)へ引き上げた(海域4以降が少しずつ硬くなり、1つの壁だけが極端に
+// 長くならない)。scripts/sim-meta-progression.mjs で、上手いプレイヤーのクリアまでが中央値
+// 約59時間→約120時間(1日4時間で約1か月)になることを確認した。
+// 同日追記: 「スキルを集めるために広告を見る」構造(海域突破画面にも2倍物資・異常個体と通常戦闘から
+// 記憶結晶・深淵の力/殻の追加。スキル解放の通貨は渋く、2倍物資は1日5回のまま)に合わせて1.9倍へ。
+// 広告を見る人は中央値約180時間(1日4時間で約45日)、見ない人は約250時間になる
+// (難しいほどスキル=残響片の効き目が大きくなり、広告で残響片を増やす価値が上がる)。
+// 2026-11-22: 「火(熱量)のクルーが出ると3海域目くらいまで瞬殺で進めてしまう」という指摘を受け、
+// ダンジョンローグ(章ごとに少しずつ強くなり、1章から壁がある)を参考に曲線を組み直した。
+// 実際には職種に関係なく、深度1〜30を0.4倍で一律に据え置いていたため、シミュレーションでは
+// どの編成でも新規プレイヤーの1回目の潜航で海域1〜3を100%突破していた(海域1は熱量が弱点の
+// 敵が多いので、熱核技師だと特に一瞬に感じる)。平らな底をやめ、深度1の ROOKIE_MERCY_START
+// から深度100の ROOKIE_MERCY_END まで1本の直線で上げる。1回目の潜航で海域3を突破できるのは
+// 約5%になり、海域ごとの初回突破(上手い人・広告あり)はダンジョンローグとほぼ同じ形になった。
+// 2026-11-22 再調整: 0.45倍だと、新規プレイヤーの1回目の潜航で海域1を100%・海域2を約90%突破し、
+// 「最初の2〜3海域は瞬殺」のままだった。ダンジョンローグ(敵は1章から等倍・主はHP3.4倍)の
+// 新規1回目は1章突破41%・2章2%(スクラッチの dr-sim で計測)なので、0.9倍にして
+// 海域1突破が平均50〜60%・海域2が0〜4%になるよう合わせた。
+const ROOKIE_MERCY_START = 0.9;
+const ROOKIE_MERCY_END = 1.6;
+const rookieMercy = (depth) => (depth >= 100 ? ROOKIE_MERCY_END
+  : ROOKIE_MERCY_START + (Math.max(1, depth) - 1) * ((ROOKIE_MERCY_END - ROOKIE_MERCY_START) / 99));
 // ボス専用の手加減。通常戦(rookieMercy)と違い、ボスはこれまで深度に関わらず常に
 // 100%の強さで出ており、これが「海域を超えられない」の最大の原因だった(通常戦は
 // 手加減で何とか切り抜けられても、その海域の締めくくりであるボスだけ手加減が無いまま
 // ぶつかり、そこで止まる)。海域1〜3のボスは弱め、海域4以降は従来通りの強さに戻す
 // (「海域3くらいまでは普通に遊べば到達可能、本当の難しさは海域4から」という狙い)。
-const BOSS_MERCY_BY_ZONE = [0.4, 0.42, 0.46, 1];
-const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
+// 2026-11-21: 海域3(0.46)→海域4(1.0)で一気に2倍強になる崖があり、メタ進行込みの
+// シミュレーション(scripts/sim-meta-progression.mjs)では全滅の約8割が海域5〜6に集中して
+// 数十潜航ぶん足止めされていた。海域4〜6は段階的に上げ、海域7から通常の強さにする。
+// 2026-11-22: ボスも通常の敵と同じ曲線(rookieMercy)にした。以前は海域ごとの固定値で、海域7以降は
+// 1.0倍のまま据え置き(通常の敵は深度100で1.9倍)だったため、深い海域ほどボスが相対的に弱く、
+// シミュレーションでは全滅のうちボス戦は2%しかなかった(ダンジョンローグは章の主が各章の壁)。
+const bossMercy = (depth) => rookieMercy(depth);
 
 // レビュー指摘(2026-11-19): ランダム編成が8人まで増えても敵の強さは常に一定だったため、
 // 「編成拡大するほど、敵がこちらの手番の間に一度も反撃できずに溶ける」状態になっていた
@@ -775,9 +856,14 @@ const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
 // (スキルツリーの追加でいつでも再調整できるので、まずは硬めに振っておく)。
 // scripts/sim-depth-balance.mjs で party=3/5/8 のTTK(1体を倒すまでのラウンド数)を
 // 比較し、無投資の8人が無投資の3人と同等以上のTTKになることを確認済み。
-// 人魚の祝福の重ねがけ(mermaidBond等)はここでは一切変更しない — 難しさの調整は
-// 敵側のHPで行い、プレイヤー側の強力な立ち回り(祝福の重ねがけ)を弱める形は取らない。
-const enemyScale = (crewSize) => Math.max(1, ((crewSize || PARTY_BASE) / PARTY_BASE) ** 1.6);
+// 2026-11-21: この時点では人魚の祝福の重ねがけ(mermaidBond等)は意図的に残していたが、
+// 後日「重ねがけを消してほしい」という指示を受け receiveBlessing() 側で別途対応済み
+// (このコメントが示す「ここでは変更しない」は当時の経緯であり、現状とは異なる)。
+// 2026-11-22: 指数 1.6→1.2。1.6だと4人目を入れるだけで敵HPが約1.58倍になる一方、増える隊員は
+// 深度1の能力なので火力は約3割しか増えず、スキル「編成拡大」を取るとかえって弱くなっていた
+// (スキル監査で海域5に-0.1〜-0.2階層)。1.2で+0.4〜0.5階層の、少し得をする程度になった。
+const ENEMY_PARTY_SCALE_EXP = 1.2;
+const enemyScale = (crewSize) => Math.max(1, ((crewSize || PARTY_BASE) / PARTY_BASE) ** ENEMY_PARTY_SCALE_EXP);
 const livingCrewCount = (crew) => (crew || []).filter(Boolean).length;
 
 function makeEnemy(bookId, depth, crewSize) {
@@ -859,6 +945,8 @@ function encounterFor(depth, crewSize) {
    effect.type を skillEffectTotal() で集計して戦闘/潜航に反映する。
    構造的な効果(枠数・開始品)は skillStructural() で個別参照。
 ------------------------------------------------------------ */
+// 深淵の力/深淵の殻(各5段)の習得コスト
+const ABYSS_SKILL_COST = [15, 24, 36, 52, 72];
 const SKILL_TREE = [
   // ── 火力 ── 属性ごとに 心得(+8%) → 極意(+さらに16%)
   { id: "kinI",  name: "徹甲の心得", cat: "火力", cost: 3, req: null,
@@ -998,6 +1086,26 @@ const SKILL_TREE = [
     reqAll: ["mermaidBond", "gateWard", "shopDiscount", "scrapYield"],
     desc: "道中のイベント全ての効果が一段と高まる証。人魚の祝福の効果量 さらに +10%。",
     effect: { type: "blessingBoost", value: 0.10 } },
+
+  // ── 深淵の力 / 深淵の殻 ── 2026-11-21 追加。後半まで残響片の使い道が続く高コストの一本道
+  // (ダンジョンローグの「スキルを集めるほど深く潜れる」構造に合わせる)。以前のスキルツリーは
+  // 合計約640で、残響片2倍の広告を見ても見なくても後半には取り切ってしまい、広告で残響片を
+  // 増やす意味が薄かった。敵の伸び(ROOKIE_MERCY_END)はこれらを取っていく前提で調整している。
+  // 到達した海域で1段ずつ解放する(序盤で一気に取って崖を飛ばせないように)。
+  ...(() => {
+    const ROMAN = ["I", "II", "III", "IV", "V"];
+    const COST = ABYSS_SKILL_COST;
+    const lines = [
+      { key: "abyssPow", name: "深淵の力", cat: "火力", per: 0.06, type: "allDmgPct", text: (v, t) => `全クルーの与ダメージ +${v}%(この系統の合計+${t}%)。` },
+      { key: "abyssHull", name: "深淵の殻", cat: "生存", per: 0.07, type: "maxHpPct", text: (v, t) => `全クルーの最大HP +${v}%(この系統の合計+${t}%)。` },
+    ];
+    return lines.flatMap((L) => ROMAN.map((roman, i) => ({
+      id: `${L.key}${i + 1}`, name: `${L.name}${roman}`, cat: L.cat, cost: COST[i],
+      req: i === 0 ? null : `${L.key}${i}`, unlock: { zone: 4 + i },
+      desc: `${L.text(Math.round(L.per * 100), Math.round(L.per * 100 * (i + 1)))}海域${4 + i}に到達で解放。`,
+      effect: { type: L.type, value: L.per },
+    })));
+  })(),
 ];
 const SKILL_BY_ID = Object.fromEntries(SKILL_TREE.map((s) => [s.id, s]));
 const SKILL_CATS = [...new Set(SKILL_TREE.map((s) => s.cat))];
@@ -1043,8 +1151,8 @@ function skillIconFor(s) {
   if (s.effect?.type === "elemDmg") {
     return { [DMG.KIN]: Shield, [DMG.THR]: Flame, [DMG.EM]: Zap, [DMG.SON]: AudioLines, [DMG.BIO]: HeartPulse }[s.effect.element] || Sparkles;
   }
-  if (s.id === "weakEdge" || s.id === "titanSeal") return Crosshair;
-  if (s.id.startsWith("hull")) return Shield;
+  if (s.id === "weakEdge" || s.id === "titanSeal" || s.id.startsWith("abyssPow")) return Crosshair;
+  if (s.id.startsWith("hull") || s.id.startsWith("abyssHull")) return Shield;
   if (s.id === "battleHeal") return HeartPulse;
   if (s.id.startsWith("wardSeed") || s.id === "lowHp") return Shield;
   if (s.id === "toxinWard") return Droplet;
@@ -1354,6 +1462,9 @@ const DEFAULT_META = {
   seen: {},          // { [bookId]: true }  遭遇済み
   specimens: {},     // { [bookId]: n }     採取した標本の数
   zoneCompRewarded: {}, // { [zoneIdx]: true } 図鑑コンプ報酬の受領済み
+  // 主(ボス)が記憶結晶を落とした海域(0-indexed)。各海域の主が記憶結晶を落とすのは最初の1回だけ
+  // (ダンジョンローグの「苔の心臓」と同じ。何度倒しても重複して手に入らない)。
+  bossShardZones: [],
   // ── スキルツリー ──
   shards: 0,         // 残響片
   skills: {},        // { [skillId]: true }
@@ -1425,6 +1536,8 @@ async function saveMeta(m) {
    他の枠より抑えて1日5回に変更(下のREWARD_AD_DAILY_LIMIT_BY_CONTEXT参照)。
 ------------------------------------------------------------ */
 const REWARD_AD_DAILY_LIMIT = 6;
+// 2026-11-21: 2倍物資は「スキルを集めるために広告を見る」構造の中心にした(ボス撃破=海域突破の
+// 画面でも出し、異常個体・通常戦闘から記憶結晶が出る)。1日の上限は5回のまま据え置く(指示による)。
 const REWARD_AD_DAILY_LIMIT_BY_CONTEXT = { double: 5 };
 const rewardAdDailyLimit = (context) => REWARD_AD_DAILY_LIMIT_BY_CONTEXT[context] ?? REWARD_AD_DAILY_LIMIT;
 // 日付境界は JST 固定(端末のタイムゾーンに依存させない)。以前は端末のローカル日付だった
@@ -2949,8 +3062,14 @@ export default function StillDepths() {
   // これまで常時表示していた「クルーと装備」をそのまま既定表示として保つ。
   // 「中身」タブは、消耗品・予備装備・遺物だけを見たい時にもう1タップで切り替える
   // 追加の導線として新設した(既存の開き方・体験は変えない)。
+  // 2026-11-22: レビュー「道具を頻繁に捨てて整理する必要があるのに、いちいち船員(装備)タブを
+  // 先に開かされる」を受け、開くたびに「装備」へ戻すのをやめ、前回開いていたタブのまま開く。
+  // 収納が満杯で整理を促す場面から開いた時(bagTabHint)は、捨てる操作のある「中身」タブで開く。
   useEffect(() => {
-    if (g.bagOpen) setBagTab("equip");
+    if (g.bagOpen && g.bagTabHint) {
+      setBagTab(g.bagTabHint);
+      setG((s) => ({ ...s, bagTabHint: null }));
+    }
   }, [g.bagOpen]);
 
   // 2026-11-11: 「装備交換が使いづらい。画面外行ったら非活性にリセットして」という指摘
@@ -3189,9 +3308,23 @@ export default function StillDepths() {
             crew, turnIdx: firstActive(crew, -1) }, "観測機を再起動。隊が息を吹き返した!", true);
         }
         if (context === "double" && s.phase === "spoils") {
-          const extra = rollDrops(s.enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s);
+          // 追加の1セットは振り直しだが、残響片(記憶結晶)の数だけは元の戦利品と必ず同じにする
+          // (「残響片を検出→広告で2倍」と案内しているのに、振り直しで残響片が出ないのを防ぐ)。
+          const shardCount = s.drops.filter((d) => d.itemId === "shard").length;
+          const extra = [
+            ...rollDrops(s.enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s).filter((d) => d.itemId !== "shard"),
+            ...Array.from({ length: shardCount }, () => makeConsumable("shard")),
+          ];
           return pushLog({ ...s, rewardAdPending: null, doubleClaimed: true, drops: [...s.drops, ...extra] },
             "広告視聴で、追加の物資が浮上した。", true);
+        }
+        // 海域突破(ボス撃破)画面: 主の戦利品(装備・遺物)をもう1セット。
+        // 以前は2倍物資の案内が戦利品画面(spoils)にしか無く、ボス撃破では一度も出ていなかった。
+        // 主の記憶結晶は各海域で1つだけ(重複させない)ので、追加分には含めない。
+        if (context === "double" && s.phase === "zoneClear" && !s.doubleClaimed) {
+          const extra = rollDrops(s.enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s, { noBossShard: true });
+          return pushLog({ ...s, rewardAdPending: null, doubleClaimed: true, drops: [...s.drops, ...extra] },
+            "広告視聴で、主の戦利品(装備・遺物)がもう一度浮上した。", true);
         }
         return { ...s, rewardAdPending: null };
       });
@@ -3572,8 +3705,10 @@ export default function StillDepths() {
           if (!target) break;
           const r = strike(target, atk, t.dmg, 1.4, s, scannedRec); F(target.id, r);
           // 麻痺耐性(paralyzeImmune)が立っている間は麻痺が乗らない(はめ殺し対策)。
+          // 2026-11-21: ボスは麻痺1ターン(通常敵は2ターン)。2ターンだと電纜技師1人で
+          // ボスが3ターンに1回しか動けず、ボス戦の難しさがほぼ消えていた。
           if (!target.paralyzeImmune) {
-            target.paralyzed = 2;
+            target.paralyzed = target.boss ? 1 : CABLER_PARALYZE_TURNS;
             s = pushLog(s, `${c.name}の連鎖放電。対象が麻痺した。`, true);
           } else {
             s = pushLog(s, `${c.name}の連鎖放電。対象は麻痺耐性で効かなかった。`, true);
@@ -3629,7 +3764,9 @@ export default function StillDepths() {
         }
         case "resonator": {
           for (const e of alive()) { const r = strike(e, atk, t.dmg, 0.9, s, scannedRec); F(e.id, r); }
-          crew = crew.map((x) => x ? { ...x, buffAtk: 0.30, buffT: 3 } : x);
+          // 2026-11-21: 以前は buffAtk/buffT を 0.30/3 で上書きしていたため、人魚の祝福(+25〜45%・
+          // 6ターン以上)が乗っている時に使うと祝福が消えて弱くなっていた。強い方を残す。
+          crew = crew.map((x) => x ? { ...x, buffAtk: Math.max(x.buffAtk || 0, 0.30), buffT: Math.max(x.buffT || 0, 3) } : x);
           s = pushLog(s, `${c.name}の深層共鳴。隊全体が高揚する。`, true);
           break;
         }
@@ -3711,7 +3848,9 @@ export default function StillDepths() {
         // 連鎖放電の再使用間隔だけに頼ると、クールダウン短縮(反響機関)や複数の電纜技師を
         // 交代で使い回すことで永久に行動不能へ固定できてしまうため、対象側にも
         // クールダウンとは独立した猶予を必ず設ける。
-        if (e.paralyzed <= 0) e.paralyzeImmune = 2;
+        // ボスは耐性を長め(3)にする: 麻痺1ターン+耐性で、電纜技師の再使用間隔(3ターン)ごとに
+        // 麻痺させても3ターンに1回止まるだけになる(以前は3ターン中2ターン止まっていた)。
+        if (e.paralyzed <= 0) e.paralyzeImmune = e.boss ? 3 : 2;
         s = pushLog(s, `${e.name}は麻痺して動けない。`);
         setG({ ...s, enemies, crew }); await sleep(280);
         s = gRef.current; enemies = s.enemies.map((x) => ({ ...x })); crew = s.crew.map((c) => c ? { ...c } : c);
@@ -3752,7 +3891,13 @@ export default function StillDepths() {
       const lowHpDR = skillEffectTotal(meta?.skills, "lowHpDR");
       if (lowHpDR > 0 && tgt.hp <= tgt.maxHp * 0.25) dmg = Math.max(1, Math.round(dmg * (1 - lowHpDR)));
       // 焼き入れ殻: 1撃の被ダメ上限15
-      if (hasRelic(s, "temperedHull")) dmg = Math.min(dmg, 15);
+      // 2026-11-21: 以前は固定値15が上限で、敵の攻撃が90〜150になる海域7以降では被ダメージが
+      // 8〜9割消え、シミュレーションではクリアした全員がこの遺物を装着していた(外すと
+      // クリアまでの潜航回数が約3.7倍)。「一撃で倒されない」保険として最大HPの割合
+      // (TEMPERED_HULL_CAP)を上限にする。35%・50%でもまだ他の遺物より突出して強く(壁での突破率が
+      // 約2.5倍)、70%で星核の欠片・乗員通信網など他の強い遺物と同程度になった。敵の伸び
+      // (ROOKIE_MERCY_END)を1.4倍に上げた後は70%だと再び突出したため、80%にした。
+      if (hasRelic(s, "temperedHull")) dmg = Math.min(dmg, Math.max(1, Math.round(tgt.maxHp * TEMPERED_HULL_CAP)));
       if (tgt.hp - dmg <= 0 && endureReady.has(tgt.id)) {
         endureReady.delete(tgt.id);
         dmg = Math.max(0, tgt.hp - 1);
@@ -3774,7 +3919,14 @@ export default function StillDepths() {
         s = pushLog(s, `${tgt.name}が戦闘不能になった。`, true);
         // 乗員通信網: 仲間が倒れると生存者の攻撃力+20%
         if (hasRelic(s, "crewNet")) {
-          crew = crew.map((c) => (c && !c.down && c.id !== tgt.id) ? { ...c, buffAtk: (c.buffAtk || 0) + 0.2, buffT: Math.max(c.buffT || 0, 3) } : c);
+          // 2026-11-21: 以前は無制限に加算され、軍医の蘇生→再び戦闘不能を繰り返すと人魚の祝福の
+          // 重ねがけと同じく際限なく積み上がった。加算は CREW_NET_CAP まで(既にそれ以上の
+          // 上昇が乗っている場合=人魚の祝福等は、下げずにそのまま残す)。
+          crew = crew.map((c) => (c && !c.down && c.id !== tgt.id) ? {
+            ...c,
+            buffAtk: Math.max(c.buffAtk || 0, Math.min((c.buffAtk || 0) + 0.2, CREW_NET_CAP)),
+            buffT: Math.max(c.buffT || 0, 3),
+          } : c);
           s = pushLog(s, "乗員通信網が応答した。生存者の戦意が高まっている。", true);
         }
       }
@@ -3866,7 +4018,8 @@ export default function StillDepths() {
   }
 
   /* ---------- 戦利品 ---------- */
-  function rollDrops(enemies, depth, s) {
+  // opts.noBossShard: 主の記憶結晶を含めない(海域突破画面の2倍物資の追加分で使う)
+  function rollDrops(enemies, depth, s, opts = {}) {
     const out = [];
     const luck = skillEffectTotal(metaRef.current?.skills, "dropLuck");
     for (const e of enemies) {
@@ -3876,10 +4029,16 @@ export default function StillDepths() {
         // (rollRarity に委ねる。低階層の周回で確定に近い形の最高レアが出ないように)
         out.push(makeGear(depth, { luck: 2 + luck }));
         out.push(makeConsumable("specimen", { bookId: `mutant${zoneOf(depth)}` }));
+        // 2026-11-21: 以前は捕獲時に残響片+1を直接加算していた(=2倍物資の広告で増えない)。
+        // 記憶結晶(残響片)を戦利品として落とし、広告を見ると2倍になる形にした
+        // (ダンジョンローグの金枝の精→宝樹の雫→雫2倍広告と同じ構造)。
+        for (let i = 0; i < ANOMALY_SHARD_DROPS; i++) out.push(makeConsumable("shard"));
         continue;
       }
       if (e.boss) {
-        out.push(makeConsumable("shard"));
+        // 2026-11-21: 主の記憶結晶はその海域で初めて倒した時の1つだけ(以前は毎回1つ+突破報酬の
+        // 残響片 初回6/2回目以降1・最終海域は初回10/以降2 が別にあった)。スキル解放の通貨は渋くする方針。
+        if (!opts.noBossShard && !(metaRef.current?.bossShardZones || []).includes(zoneOf(depth))) out.push(makeConsumable("shard"));
         out.push(makeGear(depth, { rarity: "deep", luck: 1 + luck }));
         const rel = makeRelic([...(s.relics || []), ...out], { luck: 1, depth });
         if (rel) out.push(rel);
@@ -3889,6 +4048,10 @@ export default function StillDepths() {
       if (r < 0.42) out.push(makeConsumable());
       else if (r < 0.66) out.push(makeGear(depth, { luck }));
     }
+    // 2026-11-21: 通常戦闘でもまれに記憶結晶(残響片)が出る。残響片の出る機会がボス撃破と
+    // 異常個体だけだと、2倍物資の広告が1日に数回しか出ず「スキルを集めるために広告を見る」流れが
+    // 作れなかった(ダンジョンローグの宝箱から宝樹の雫が出るのと同じ役割)。
+    if (enemies.some((e) => !e.boss && !e.anomaly) && Math.random() < BATTLE_SHARD_CHANCE) out.push(makeConsumable("shard"));
     if (out.length === 0) out.push(makeConsumable());
     return out;
   }
@@ -3900,22 +4063,17 @@ export default function StillDepths() {
     const isBoss = enemies.some((e) => e.boss);
     const caughtAnomaly = enemies.some((e) => e.anomaly && e.hp <= 0 && !e.fled);
     const drops = rollDrops(enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s);
-    let n = { ...s, busy: false, phase: "spoils", drops, aiming: null, pendingSkill: false };
+    // doubleClaimed/doubleAdDismissed は戦闘ごとに戻す。以前は一度視聴するか×で閉じると、
+    // その潜航中は二度と2倍物資の案内が出なかった(潜航1回につき最大1回しか見られなかった)。
+    let n = { ...s, busy: false, phase: "spoils", drops, aiming: null, pendingSkill: false, doubleClaimed: false, doubleAdDismissed: false };
     // 戦闘を進めるごとに、たまに少しだけ鉄屑が手に入るようにする
     // (行商に着いた時に交換できるものが何も無い、という状況を減らすため)
     if (Math.random() < 0.35) {
       n.scrapCount = (n.scrapCount || 0) + 1;
       n = pushLog(n, "鉄屑を1個回収した。");
     }
-    // 異常個体を捕獲すると残響片 +1
-    if (caughtAnomaly) {
-      setMeta((prev) => {
-        const m = { ...prev, shards: (prev.shards || 0) + 1 };
-        saveMeta(m);
-        return m;
-      });
-      n = pushLog(n, "異常個体を捕獲。残響片が零れ落ちた。", true);
-    }
+    // 異常個体を捕獲すると記憶結晶(残響片)が戦利品に混ざる(rollDrops の e.anomaly 分岐)
+    if (caughtAnomaly) n = pushLog(n, "異常個体を捕獲。記憶結晶が零れ落ちた。", true);
     // 深海記憶体: 勝利後にHP最少のクルーを8%回復
     if (hasRelic(n, "deepMemory")) {
       const cand = n.crew.filter((c) => c && !c.down).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
@@ -3944,7 +4102,16 @@ export default function StillDepths() {
       // checkpoint」が再挑戦でも常に真になってしまう(実バグ: 最終ボスの報酬だけ何度でも
       // 満額もらえてしまっていた)。最終海域だけは meta.clears(周回クリア回数)で
       // 初回判定する。
-      const firstClear = zone >= 10 ? (meta?.clears || 0) === 0 : zone >= (meta?.checkpoint || 1);
+      // 2026-11-21: 突破報酬の残響片(初回6・以降1、最終海域は初回10・以降2)は廃止した。主から
+      // 手に入る残響片は、その海域で初めて倒した時に落とす記憶結晶1つだけ(rollDrops の e.boss 分岐。
+      // 何度倒しても重複しない。ダンジョンローグの「苔の心臓」と同じ考え方)。
+      const zi = zoneOf(s.depth);
+      const bossShard = drops.some((d) => d.itemId === "shard");
+      const addBossShardZone = (prev) => (bossShard && !(prev.bossShardZones || []).includes(zi)
+        ? { bossShardZones: [...(prev.bossShardZones || []), zi] } : {});
+      // 2倍物資の追加分などで直後にもう一度 rollDrops が呼ばれても、この海域の記憶結晶が
+      // 再び出ないよう、metaRef にも即座に反映しておく(setMeta の反映は次の描画まで遅れるため)。
+      if (bossShard) metaRef.current = { ...metaRef.current, ...addBossShardZone(metaRef.current || {}) };
       if (zone >= 10) {
         // 最終海域(ラスボス)撃破時は、通常の帰還/全滅(allSalvage・NewGameReviewOverlay・
         // finalizeLost)と別のコードパスで直接 meta.carried を確定しており、ここだけ
@@ -3973,12 +4140,14 @@ export default function StillDepths() {
           const carried = [...(prev.carried || []), ...leftover]
             .sort((a, b) => itemScore(b) - itemScore(a))
             .slice(0, storageN);
+          const cored = applyCores(prev, carrySlotGain).meta;
           const m2 = {
             ...prev, clears: prev.clears + 1,
             bestDepth: 100, carried,
-            shards: (prev.shards || 0) + (firstClear ? 10 : 2) + shardGain,
-            forgeMaterial: (prev.forgeMaterial || 0) + relicGain,
-            carrySlots: (prev.carrySlots || 1) + carrySlotGain,
+            shards: (prev.shards || 0) + shardGain,
+            ...addBossShardZone(prev),
+            forgeMaterial: cored.forgeMaterial + relicGain,
+            carrySlots: cored.carrySlots,
           };
           saveMeta(m2);
           return m2;
@@ -3992,7 +4161,8 @@ export default function StillDepths() {
             ...prev,
             bestDepth: Math.max(prev.bestDepth, s.depth),
             checkpoint: Math.max(prev.checkpoint || 1, zone + 1),
-            shards: (prev.shards || 0) + (firstClear ? 6 + gain : 1),
+            shards: (prev.shards || 0) + gain,
+            ...addBossShardZone(prev),
             ...(gain > 0 ? { zoneCompRewarded: { ...(prev.zoneCompRewarded || {}), [zoneOf(s.depth)]: true } } : {}),
           };
           saveMeta(m2);
@@ -4001,7 +4171,7 @@ export default function StillDepths() {
         native("progress", { event: "zone_clear", zone });
         native("progress", { event: `depth_stage_clear_${zone}` });
         n.phase = "zoneClear";
-        n.zoneShards = firstClear ? 6 + gain : 1;
+        n.zoneBossShard = bossShard;
         n.zoneCompBonus = gain;
       }
     }
@@ -4035,12 +4205,13 @@ export default function StillDepths() {
     // 異層コアは継承枠(全滅時に持ち帰れる装備・消耗品の数)を永続的に+1する唯一の手段。
     // ボス撃破ではこの枠を増やさない方針にしたため、収納を経由せずここで即時反映する。
     if (CONSUMABLES[item.itemId]?.kind === "carrySlot") {
+      const text = coreLogText(item.name, metaRef.current);
       setMeta((prev) => {
-        const m = { ...prev, carrySlots: (prev.carrySlots || 1) + 1 };
+        const m = applyCores(prev, 1).meta;
         saveMeta(m);
         return m;
       });
-      return pushLog(n, `${item.name}を回収した。継承枠が永続的に+1された。`, true);
+      return pushLog(n, text, true);
     }
     // 保護設定(レア以上/回復品)に該当する物は、収納・遺物枠に入る時点で自動的にロックする
     if (matchesAutoLock(item)) item = { ...item, locked: true };
@@ -4150,16 +4321,25 @@ export default function StillDepths() {
     if (item.kind === "gear" && n.bag.some((x) => x.id === item.id)) return { ...n, equipPick: item.id };
     return n;
   });
+  // 2026-11-22 実バグ(レビュー「海域クリア後にボタンが反応しなくなり次の階層へ進めない」):
+  // takePure は成功するたびに full:false に戻すため、収納が満杯で装備が入らなかった後に
+  // 記憶結晶などの即時反映アイテムを拾うと「満杯」の印が消えていた。その結果、主の戦利品が
+  // 残ったまま「満杯」の案内も「置いて進む」も出ず、「さらに深くへ」を押しても何も起きなかった。
+  // 1つでも回収しきれなかった物があれば、最後まで full を立てたままにする。
   function takeAllPure(s) {
     let n = { ...s, full: false };
+    let anyFull = false;
     const ordered = [...n.drops].sort((a, b) => (a.kind === "item" ? 1 : 0) - (b.kind === "item" ? 1 : 0));
-    for (const d of ordered) n = takePure(n, d);
-    return n;
+    for (const d of ordered) { n = takePure(n, d); if (n.full) anyFull = true; }
+    return { ...n, full: anyFull || n.drops.length > 0 };
   }
   const takeAll = () => setG((s) => takeAllPure(s));
+  // 回収しきれずに進めない時は、必ず「満杯」の案内(整理する/置いて進む)を出し、ログにも残す
+  // (以前はボタンを押しても無反応に見えた)。
   const takeAllGo = withAdvanceLock(() => setG((s) => {
     const n = takeAllPure(s);
-    return n.drops.length === 0 ? nextNode({ ...n, confirm: null }) : n;
+    if (n.drops.length === 0) return nextNode({ ...n, confirm: null, full: false });
+    return pushLog({ ...n, full: true }, "収納が満杯で、回収しきれない物があります。収納を整理するか、置いて進んでください。", true);
   }));
 
   const proceed = withAdvanceLock(() => {
@@ -4387,12 +4567,13 @@ export default function StillDepths() {
       s = pushLog(s, `${c.label}を分解した。残響片+${gain}。`, true);
     } else if (c.kind === "carrySlot") {
       // 同様に、異層コアが収納に紛れ込んでいた場合の保険
+      const text = coreLogText(c.label, metaRef.current);
       setMeta((prev) => {
-        const m = { ...prev, carrySlots: (prev.carrySlots || 1) + 1 };
+        const m = applyCores(prev, 1).meta;
         saveMeta(m);
         return m;
       });
-      s = pushLog(s, `${c.label}を回収した。継承枠が永続的に+1された。`, true);
+      s = pushLog(s, text, true);
     } else if (c.kind === "specimen") {
       // 同様に、標本が収納に紛れ込んでいた場合の保険
       const prog = item.bookId ? awardSpecimen(item.bookId) : null;
@@ -4473,7 +4654,7 @@ export default function StillDepths() {
     });
   }
   // 3択の遺物候補から1点だけ選んで確保する。残り2点は失われる(救難信号と同じ仕様)。
-  function pickRelicChoice(r) {
+  function pickRelicChoice(r, opts = {}) {
     setG((s) => {
       if (!s.relicChoice || !s.relicChoice.some((x) => x.id === r.id)) return s;
       if ((s.relics || []).length < relicN) {
@@ -4481,11 +4662,41 @@ export default function StillDepths() {
         n = refreshHp(n);
         return pushLog(n, `遺物「${r.name}」を確保した。`, true);
       }
+      // 2026-11-22: 遺物枠が埋まっている時は、装着中の遺物と入れ替えるか、収納へ入れるかを選ばせる
+      // (以前は黙って収納へ回し、収納も満杯なら持ち帰れずに消えていた)。
+      if (!opts.toBag) return { ...s, relicSwap: { relic: r, from: "choice" } };
       if (s.bag.length >= bagCap) {
         return pushLog({ ...s, relicChoice: null }, "収納がいっぱいで、選んだ遺物を持ち帰れなかった。");
       }
       return pushLog({ ...s, relicChoice: null, bag: [...s.bag, r] },
         `遺物枠が埋まっているため、「${r.name}」は収納へ回した。装備画面で枠が空けば装着できる。`, true);
+    });
+  }
+  // 遺物の入れ替え(relicSwap)。from:"bag" は収納の遺物、from:"choice" は残骸の3択から選んだ遺物。
+  // 外した遺物は収納へ。収納の遺物と入れ替える時は同じ位置に戻すので、収納が満杯でも入れ替えられる。
+  function swapRelic(oldId) {
+    setG((s) => {
+      const sw = s.relicSwap;
+      if (!sw) return s;
+      const old = (s.relics || []).find((x) => x.id === oldId);
+      if (!old) return s;
+      if (sw.from === "bag") {
+        const it = s.bag.find((x) => x.id === sw.id);
+        if (!it) return { ...s, relicSwap: null };
+        const n = { ...s, relicSwap: null,
+          relics: s.relics.map((x) => (x.id === oldId ? it : x)),
+          bag: s.bag.map((x) => (x.id === it.id ? old : x)) };
+        return pushLog(refreshHp(n), `遺物「${old.name}」を外し、「${it.name}」を装着した。`, true);
+      }
+      const r = sw.relic;
+      if (!s.relicChoice || !s.relicChoice.some((x) => x.id === r.id)) return { ...s, relicSwap: null };
+      const room = s.bag.length < bagCap;
+      const n = { ...s, relicSwap: null, relicChoice: null,
+        relics: s.relics.map((x) => (x.id === oldId ? r : x)),
+        bag: room ? [...s.bag, old] : s.bag };
+      return pushLog(refreshHp(n), room
+        ? `遺物「${old.name}」を外して収納へ入れ、「${r.name}」を装着した。`
+        : `収納が満杯のため遺物「${old.name}」を手放し、「${r.name}」を装着した。`, true);
     });
   }
   function resupply() {
@@ -4552,13 +4763,17 @@ export default function StillDepths() {
   // 人魚との出会い: 隊全体に一定ターンの祝福(攻撃力アップ)を付与。mermaidBond/mermaidBond2 で強化
   // 2026-11-11: 「人魚の祝福が長すぎるのでは」という指摘を受け、基礎の持続ターンを
   // 10→6に短縮した(スキルによる上乗せ幅はそのまま)。
+  // 2026-11-21: 以前は buffT(持続ターン)だけ Math.max で更新し、buffAtk(攻撃力上昇率)は
+  // 既存の値に += していたため、祝福が切れる前に人魚へ何度も出会うと際限なく重ねがけ
+  // でき(300%超まで到達可能)、指示を受けて撤去した。buffT と同じ Math.max に統一し、
+  // 「出会うたびに満タンへ更新されるが、重ねては増えない」単発バフに戻す。
   function receiveBlessing() {
     const boost = skillEffectTotal(meta?.skills, "blessingBoost");
     const atkBonus = 0.25 + boost;
     const turns = 6 + Math.round(boost * 40);
     setG((s) => {
       if (s.eventDone) return s;
-      const crew = s.crew.map((c) => c ? { ...c, buffAtk: (c.buffAtk || 0) + atkBonus, buffT: Math.max(c.buffT || 0, turns) } : c);
+      const crew = s.crew.map((c) => c ? { ...c, buffAtk: Math.max(c.buffAtk || 0, atkBonus), buffT: Math.max(c.buffT || 0, turns) } : c);
       return pushLog({ ...s, crew, eventDone: true },
         `人魚の祝福を受けた。隊全体の攻撃力が${turns}ターン上昇する。`, true);
     });
@@ -5394,12 +5609,19 @@ export default function StillDepths() {
           {g.phase !== "battle" && g.phase !== "lost" && g.phase !== "ending" && g.phase !== "prep" && (
             <div className="sd-acts-sub">
               {(g.relics || []).length > 0 && (
-                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)" }}>
+                <span style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)",
+                  minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   遺物: {g.relics.map((r) => r.name).join(" · ")}
                 </span>
               )}
+              {/* 2026-11-22: レビュー「帰還ボタンが道具メニューを開かないと選べない」を受け、
+                  収納画面の中だけでなく、ここからも直接帰還の確認を開けるようにした。 */}
+              <button className="sd-btn sm" style={{ marginLeft: "auto", flexShrink: 0, whiteSpace: "nowrap", color: "var(--danger)", borderColor: "var(--danger)" }}
+                onClick={() => setG((s) => ({ ...s, newGameReview: true }))}>
+                母船へ帰還
+              </button>
               {/* 戦闘中の「収納」ボタンと位置を揃えるため、常に右端固定にする */}
-              <button className="sd-btn sm" style={{ marginLeft: "auto" }}
+              <button className="sd-btn sm" style={{ flexShrink: 0, whiteSpace: "nowrap" }}
                 onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>
                 装備・収納 {g.bag.length}/{bagCap}
               </button>
@@ -5665,12 +5887,9 @@ export default function StillDepths() {
               レア以上・回復品の自動ロックは「設定」画面でまとめて切り替えられます。
               ロックされた物は、個別に「ロック」ボタンをもう一度押せばその1点だけ解除できます。
             </div>
-            <div className="sd-lab" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            {/* 並び順(種類順/入手順)の切り替えは、画面下の固定フッターの2段目へ移した */}
+            <div className="sd-lab">
               <span>収納 ({g.bag.length}/{bagCap})</span>
-              <span style={{ display: "flex", gap: 6 }}>
-                <button className={`sd-btn sm ${bagSort === "type" ? "pri" : ""}`} onClick={() => setBagSort("type")}>種類順</button>
-                <button className={`sd-btn sm ${bagSort === "acq" ? "pri" : ""}`} onClick={() => setBagSort("acq")}>入手順</button>
-              </span>
             </div>
             {g.bag.length === 0 && <div className="sd-sub">収納は空です。</div>}
 
@@ -5766,7 +5985,10 @@ export default function StillDepths() {
                         onClick={() => setG((s) => {
                           // 連打で二重に装着イベントが走っても、遺物が「まだ収納にある」時だけ実行する
                           if (!s.bag.some((x) => x.id === it.id)) return s;
-                          if ((s.relics || []).length >= relicN) return pushLog(s, "遺物の枠が埋まっています。");
+                          // 2026-11-22: 枠が埋まっている時は「遺物の枠が埋まっています」と出すだけで、
+                          // 装着中の遺物を外す操作を知らないと付け替えられなかった(レビュー「遺物が
+                          // 変更できない」)。どれと入れ替えるかを選ぶ画面を出す。
+                          if ((s.relics || []).length >= relicN) return { ...s, relicSwap: { id: it.id, from: "bag" } };
                           return refreshHp({ ...s, relics: [...(s.relics || []), it], bag: s.bag.filter((x) => x.id !== it.id) });
                         })} />
                       <DiscardRow it={it} />
@@ -5813,23 +6035,32 @@ export default function StillDepths() {
               バッジとしてボタンの隅に重ねる形にした(ラベル自体は他の3つと同じく短い
               1行で揃う)。 */}
           <div className="sd-fs-actions" style={{ gridTemplateColumns: "1fr", display: "flex", flexDirection: "column", gap: 8 }}>
+            {/* 2026-11-22: 「装備」タブの時だけ交換・並び替えが同じ行に加わり、タブを切り替えるたびに
+                ボタンの数・幅・位置が変わって使いづらかった(指摘)。1段目はタブ(装備/中身)だけ、
+                2段目はそのタブの操作(装備=交換/並び替え、中身=種類順/入手順)を常に2つ同じ位置に置く。
+                戦闘中の装備タブは操作できないので、2つとも無効にしたまま位置だけ保つ。 */}
             <div style={{ display: "flex", gap: 6 }}>
               <button className={`sd-btn sm ${bagTab === "equip" ? "pri" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }} onClick={() => setBagTab("equip")}>装備</button>
               <button className={`sd-btn sm ${bagTab === "items" ? "pri" : ""}`} style={{ flex: 1, position: "relative", whiteSpace: "nowrap" }} onClick={() => setBagTab("items")}>
                 中身
                 <span className="ff-badge" style={{ position: "absolute", right: 2, bottom: 2 }}>{g.bag.length}/{bagCap}</span>
               </button>
-              {bagTab === "equip" && g.phase !== "battle" && (<>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {bagTab === "equip" ? (<>
                 <button className={`sd-btn sm ${gearSwapMode ? "on" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }}
-                  aria-label="装備交換モード"
+                  aria-label="装備交換モード" disabled={g.phase === "battle"}
                   onClick={() => { setInteractionMode((m) => m === "gearSwap" ? null : "gearSwap"); setReorderFirst(null); }}>
                   <Repeat size={13} style={{ marginRight: 4, verticalAlign: -2 }} />交換
                 </button>
                 <button className={`sd-btn sm ${reorderMode ? "on" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }}
-                  aria-label="並び替えモード"
+                  aria-label="並び替えモード" disabled={g.phase === "battle"}
                   onClick={() => { setInteractionMode((m) => m === "reorder" ? null : "reorder"); setReorderFirst(null); }}>
                   <ArrowLeftRight size={13} style={{ marginRight: 4, verticalAlign: -2 }} />並び替え
                 </button>
+              </>) : (<>
+                <button className={`sd-btn sm ${bagSort === "type" ? "pri" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }} onClick={() => setBagSort("type")}>種類順</button>
+                <button className={`sd-btn sm ${bagSort === "acq" ? "pri" : ""}`} style={{ flex: 1, whiteSpace: "nowrap" }} onClick={() => setBagSort("acq")}>入手順</button>
               </>)}
             </div>
             <button className="sd-btn fs-back" style={{ gridColumn: "auto", justifySelf: "center" }}
@@ -5994,6 +6225,45 @@ export default function StillDepths() {
         </div>
       )}
 
+      {/* ── 遺物の入れ替え(2026-11-22) ── 遺物枠が埋まっている時に、収納の遺物/残骸の3択から
+          選んだ遺物を、装着中のどれと入れ替えるかを選ぶ。 */}
+      {g.relicSwap && (() => {
+        const sw = g.relicSwap;
+        const src = sw.from === "bag" ? g.bag.find((x) => x.id === sw.id) : sw.relic;
+        if (!src) return null;
+        const close = () => setG((s) => ({ ...s, relicSwap: null }));
+        const bagFull = g.bag.length >= bagCap;
+        return (
+          <div className="sd-ov top" onClick={close}>
+            <div className="sd-ov-inner">
+              <div className="sd-sheet" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+                <h2>どの遺物と入れ替える?</h2>
+                <div className="sd-sub" style={{ margin: "6px 0 10px" }}>
+                  遺物の枠({(g.relics || []).length}/{relicN})が埋まっています。
+                  「<b style={{ color: "var(--ink)" }}>{src.name}</b>」({src.desc})と入れ替える遺物を選んでください。
+                  {sw.from === "choice" && bagFull
+                    ? "収納が満杯のため、外した遺物は手放すことになります。"
+                    : "外した遺物は収納に入ります。"}
+                </div>
+                <div className="sd-grid">
+                  {(g.relics || []).map((r) => (
+                    <Cell key={r.id} item={r} actionLabel="これと入れ替える" onClick={() => swapRelic(r.id)} />
+                  ))}
+                </div>
+                <div className="sd-rows">
+                  <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={close}>やめる</button>
+                  {sw.from === "choice" && !bagFull && (
+                    <button className="sd-btn sm" onClick={() => { setG((s) => ({ ...s, relicSwap: null })); pickRelicChoice(sw.relic, { toBag: true }); }}>
+                      装着せず収納へ入れる
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ── 進行前の確認 ── */}
       {g.confirm === "drops" && g.drops.length > 0 && (
         <div className="sd-ov top" onClick={() => setG((s) => ({ ...s, confirm: null }))}>
@@ -6083,14 +6353,16 @@ export default function StillDepths() {
           <div className="sd-ov-inner">
             <div className="sd-sheet" style={{ maxWidth: 420 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <h2>{g.drops.some((d) => d.itemId === "core") ? "異層コアを検出" : "残響片を検出"}</h2>
+                <h2>{g.drops.some((d) => d.itemId === "core") ? "異層コアと記憶結晶を検出" : "残響片を検出"}</h2>
                 <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, doubleAdDismissed: true }))}><X size={13} /></button>
               </div>
               <div className="sd-sub" style={{ margin: "8px 0 12px" }}>
                 {g.drops.some((d) => d.itemId === "core")
-                  ? "継承枠を永続的に増やす異層コアを検出しました。"
+                  ? ((meta.carrySlots || 1) < CARRY_SLOT_MAX
+                    ? "持出枠を永続的に増やす異層コアを検出しました。"
+                    : `異層コアを検出しました(持出枠は上限のため、拾うと強化素材+${CORE_OVERFLOW_MATERIAL}に変わります)。`)
                   : "スキルツリーの通貨・残響片を検出しました。"}
-                広告を見ると、さらに物資が追加されます(残り{rewardAdUsesLeft(meta, "double")}回)。
+                広告を見ると、残響片(記憶結晶)を含む物資がもう1セット追加されます(本日あと{rewardAdUsesLeft(meta, "double")}回)。
               </div>
               {rewardAdFailNote({ marginBottom: 10 })}
               <button className="sd-btn amber sd-btn-lg" style={{ width: "100%" }}
@@ -6297,8 +6569,22 @@ export default function StillDepths() {
             <div className="sd-sub">
               {Z.boss.name} は沈黙した。さらに下へ続く裂け目が開いている。<br />
               次は 海域 {zoneOf(g.depth) + 2}「{ZONES[Math.min(9, zoneOf(g.depth) + 1)].name}」({depthMeters(Math.min(100, g.depth + 1))}m〜)。<br /><br />
-              <b style={{ color: "var(--cyan)" }}>獲得:</b> 残響片 +{g.zoneShards ?? 3}{g.zoneCompBonus > 0 && <span style={{ color: "var(--amber)" }}>(図鑑コンプ +{g.zoneCompBonus})</span>} ／ 以後この海域から再開 ／ 主の戦利品
+              <b style={{ color: "var(--cyan)" }}>獲得:</b> 主の戦利品{g.zoneBossShard ? "(初めての撃破のため記憶結晶を含む)" : "(記憶結晶はこの海域で取得済み)"}{g.zoneCompBonus > 0 && <span style={{ color: "var(--amber)" }}> ／ 図鑑コンプ 残響片 +{g.zoneCompBonus}</span>} ／ 以後この海域から再開
             </div>
+            {/* 2026-11-21: 海域突破(ボス撃破)でも2倍物資の広告を出す。主の戦利品(装備・遺物)を
+                もう1セット(主の記憶結晶は各海域1つだけなので含めない)。 */}
+            {!g.doubleClaimed && rewardAdUsesLeft(meta, "double") > 0 && (
+              <div style={{ margin: "4px 0 12px" }}>
+                {rewardAdFailNote({ marginBottom: 8 })}
+                <button className="sd-btn amber sd-btn-lg" style={{ width: "100%" }}
+                  disabled={!!g.rewardAdPending}
+                  onClick={() => requestRewardAd("double")}>
+                  <PlayCircle size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                  {g.rewardAdPending === "double" ? "広告を読み込み中…" : "広告を見て主の戦利品(装備・遺物)をもう一度"}
+                </button>
+                <div className="sd-sub" style={{ marginTop: 4 }}>本日あと{rewardAdUsesLeft(meta, "double")}回</div>
+              </div>
+            )}
             <div className="sd-grid" style={{ textAlign: "left" }}>
               {g.drops.map((d) => <Cell key={d.id} item={d} onClick={() => take(d)} actionLabel="回収" hint={gearHint(d)} />)}
             </div>
@@ -6308,12 +6594,12 @@ export default function StillDepths() {
                 満杯の時だけ、収納を整理できる導線と、置いていく選択肢を追加で出す。 */}
             {g.full && (
               <div className="sd-note">
-                収納が満杯で、主の戦利品を回収しきれません。「装備を整理する」で不要な物を破棄するか、置いて進んでください。
+                収納が満杯で、主の戦利品を回収しきれません。「収納を整理する」で不要な物を破棄するか、置いて進んでください。
               </div>
             )}
             <div className="sd-rows" style={{ justifyContent: "center" }}>
               {g.full && (
-                <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>装備を整理する</button>
+                <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true, bagTabHint: "items" }))}>収納を整理する</button>
               )}
               <button className="sd-btn pri" onClick={() => { showInterstitial("zoneClear"); takeAllGo(); }}>さらに深くへ ↓</button>
               {g.full && (
@@ -6816,7 +7102,7 @@ function SkillTreeOverlay({ meta, onBuy, tabBar }) {
       <div className="sd-fs-top">
         <h2>ス キ ル ツ リ ー</h2>
         <div className="sd-sub" style={{ margin: "6px 0 8px" }}>
-          残響片 <b style={{ color: "var(--amber)" }}>{shards}</b> ／ ボスや変異個体、図鑑コンプで手に入ります。二本指で拡大縮小・移動できます。
+          残響片 <b style={{ color: "var(--amber)" }}>{shards}</b> ／ 異常個体の捕獲・まれに通常の戦闘・各海域の主の初回撃破・図鑑コンプで手に入ります。二本指で拡大縮小・移動できます。
         </div>
         {!!meta?.skillRefund && (
           <div className="sd-note" style={{ color: "var(--amber)", borderColor: "rgba(255,210,127,.35)", marginBottom: 8 }}>
@@ -7277,7 +7563,7 @@ function HelpOverlay({ tabBar }) {
           <>
             <HelpSection title="帰還(自主的に潜航を切り上げる)">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div>・収納画面の「潜航をやめて母船へ戻る」を選ぶと、その時点で持っている物を確認したうえで<b style={{ color: "var(--cyan)" }}>帰還</b>できます。無理に深追いせず、成果を確定させて引き返す選択肢です。</div>
+                <div>・画面下の「母船へ帰還」(または収納画面の「潜航をやめて母船へ戻る」)を選ぶと、その時点で持っている物を確認したうえで<b style={{ color: "var(--cyan)" }}>帰還</b>できます。無理に深追いせず、成果を確定させて引き返す選択肢です。</div>
                 <div>・帰還すると、持ち帰り枠(下記)の上限まで装備・消耗品・遺物が船のストレージへ入ります。装備・消耗品はそのまま次の潜航に持ち出せますが、<b style={{ color: "var(--ink)" }}>遺物は鍛冶の素材になります</b>(下記「船内ストレージとチェックポイント」参照)。船に戻った直後は専用の「帰還」画面で、何を持ち帰ったかを確認できます。</div>
                 <div>・帰還は全滅ではないので、ペナルティはありません。次の潜航も、それまでに突破した海域のチェックポイントから始まります。</div>
                 <div>・ただし、潜航開始時に無料で支給される救命キットなどは、その潜航限定の安全網です。使わずに残っていても船へは持ち帰れません。</div>
@@ -7293,7 +7579,7 @@ function HelpOverlay({ tabBar }) {
             <HelpSection title="広告でできること">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・<b style={{ color: "var(--ink)" }}>復活</b>: 全滅直後の「復活オファー」画面で広告を見ると、隊を全快状態で復活させて戦闘を続けられます。</div>
-                <div>・<b style={{ color: "var(--ink)" }}>物資を2倍</b>: 戦闘勝利後の戦利品に残響片(スキルツリーの通貨、ボス撃破時)や異層コア(継承枠+1、異常個体の捕獲時)が含まれていると、検出のポップアップが出ます。広告を見ると、追加の戦利品がもう1セット手に入ります。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>物資を2倍</b>: 戦闘勝利後の戦利品に残響片(記憶結晶。異常個体の捕獲・まれに通常の戦闘・各海域の主を初めて倒した時に手に入る)や異層コアが含まれていると、検出のポップアップが出ます。広告を見ると、追加の戦利品がもう1セット手に入ります。海域を突破した時(ボス撃破)も、主の戦利品(装備・遺物)をもう1セットもらえます。</div>
                 <div>・復活・2倍物資はそれぞれ独立して1日分の回数制限があります(復活6回・2倍物資5回)。回数は日付が変わるとリセットされます。</div>
               </div>
             </HelpSection>
@@ -7302,7 +7588,7 @@ function HelpOverlay({ tabBar }) {
                 <div>・帰還・全滅で持ち帰った物は、種類を問わず<b style={{ color: "var(--ink)" }}>船内ストレージ</b>(下部タブ「倉庫」、既定50点)へまとめて入ります。上限はスキルツリー「船倉拡張」でさらに広げられます。</div>
                 <div>・潜航を始める時は、出航編成画面でストレージの中身(装備・消耗品)をタップして今回持ち出す物を選べます(<b style={{ color: "var(--ink)" }}>決まった枠数</b>まで。「ストレージ持出枠」の数)。何も選び直さなければ、スコアの高い物から自動で選ばれた推奨の組み合わせのまま出航します。選ばれなかった残りはそのままストレージに残り、次の機会に持ち出せます。</div>
                 <div>・<b style={{ color: "var(--ink)" }}>遺物はここに含まれません</b>。遺物は毎回の潜航で見つけた物をその場で装着する一回限りの力で、持ち帰る(帰還・全滅が確定する)と自動で<b style={{ color: "var(--ink)" }}>強化素材</b>(下部タブ「鍛冶」で装備を永久強化する数値)に変わります。倉庫に遺物そのものが並ぶことはありません。</div>
-                <div>・持出枠(装備・消耗品側)は<b style={{ color: "var(--ink)" }}>異層コア</b>(異常個体からのみ入手)を拾った時だけ永続的に+1されます。ボスを倒すだけでは増えません。</div>
+                <div>・持出枠(装備・消耗品側)は<b style={{ color: "var(--ink)" }}>異層コア</b>(異常個体からのみ入手)を拾った時だけ永続的に+1されます(コアで増やせるのは{CARRY_SLOT_MAX}枠まで。上限後のコアは強化素材+{CORE_OVERFLOW_MATERIAL}に変わります)。ボスを倒すだけでは増えません。</div>
                 <div>・海域の主(ボス)を初めて倒すと、その海域がチェックポイントになります。以後、帰還・全滅のどちらで中断しても、次はそのチェックポイントから再開できます。</div>
                 <div>・船の中(タイトル・帰還後)では、下部タブからいつでも「鍛冶」「倉庫」「スキル」「図鑑」「設定」を開けます。潜航中もタブは常に固定表示されているので、深く潜る前にいつでも準備を整え直せます。</div>
               </div>
@@ -7344,7 +7630,7 @@ function HelpOverlay({ tabBar }) {
             <HelpSection title="海域を選んで再挑戦">
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・タイトルの「海域を選んで再挑戦」から、クリア済みの海域なら何度でも最初から挑み直せます(持ち越し品があれば通常の潜航と同じく持ち込めます)。</div>
-                <div>・既にクリア済みの海域の主を倒しても、残響片などの報酬は初回撃破より少なくなります(周回だけで際限なく増やせないようにするためです)。最終海域(海域10)もクリア後は同じように再挑戦できます。</div>
+                <div>・各海域の主が記憶結晶(残響片)を落とすのは、初めて倒した時の1回だけです。クリア済みの海域の主を何度倒しても、記憶結晶は落としません(周回だけで際限なく増やせないようにするためです)。最終海域(海域10)もクリア後は同じように再挑戦できます。</div>
                 <div>・中断中の潜航がある状態で「海域を選んで再挑戦」を押すと、先に帰還(持ち物をストレージへ運ぶ確認)を済ませてから海域選択に進みます。</div>
               </div>
             </HelpSection>

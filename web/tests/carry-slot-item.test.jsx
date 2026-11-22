@@ -40,4 +40,24 @@ describe("異層コアは継承枠を永続的に+1する唯一の手段", () =>
     const meta = readMeta();
     expect(meta.carrySlots).toBe(3);
   });
+
+  // 2026-11-21: 上限が無く、シミュレーションではクリア時点で中央値154枠に達していた
+  // (倉庫を毎回丸ごと持ち出せる=持出枠という制約が消える)。コアで増やせるのは
+  // CARRY_SLOT_MAX(5)まで。上限後のコアは強化素材+3に変わる(残響片にはしない)。
+  it("持出枠が上限(5)に達していると、異層コアは強化素材+3になり枠は増えない", async () => {
+    const drop = { id: "core-cap", kind: "item", itemId: "core", name: "異層コア", asset: "core", rarity: "abyss" };
+    const game = baseGame({
+      phase: "spoils", eventDone: true,
+      crew: [makeCrewFixture()], bag: [], drops: [drop],
+    });
+    const { container } = await renderGame({ meta: { carrySlots: 5, shards: 0, forgeMaterial: 0 }, game });
+
+    click(byContainsText(container, "異層コア", ".sd-cell"));
+    await flush();
+
+    const meta = readMeta();
+    expect(meta.carrySlots, "上限を超えて持出枠が増えている").toBe(5);
+    expect(meta.forgeMaterial, "上限後のコアが強化素材に変換されていない").toBe(3);
+    expect(meta.shards, "上限後のコアが残響片に化けている").toBe(0);
+  });
 });

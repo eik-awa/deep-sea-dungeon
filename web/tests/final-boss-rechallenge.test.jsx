@@ -42,14 +42,16 @@ describe("最終海域(海域10)の再挑戦", () => {
     expect(container.textContent).toContain("再挑戦モード");
   });
 
-  it("最終ボスを2回目以降に倒した時は、残響片が初回の満額(10)ではなく再挑戦分(2)+ボス自身の記憶結晶ドロップ(1)になる", async () => {
+  // 2026-11-21: 最終海域の突破報酬(初回10・以降2)は廃止し、他の海域と同じく「主が記憶結晶を
+  // 落とすのは初めて倒した時の1回だけ」にした(meta.bossShardZones に海域index 9 を記録)。
+  it("最終ボスを再び倒しても(記憶結晶は受け取り済み)、残響片は増えず、記憶結晶が倉庫に残ることもない", async () => {
     const crew = makeCrewFixture({ type: "harpoon", atk: 999 });
     const game = baseGame({
       phase: "battle", crew: [crew], enemies: [finalBossFixture()], turnIdx: 0,
       depth: 100, node: 0, nodes: ["boss"],
     });
     // clears:1 は「既に一度エンディングを見ている」状態を表す。
-    const { container } = await renderGame({ meta: { checkpoint: 10, clears: 1, shards: 0 }, game });
+    const { container } = await renderGame({ meta: { checkpoint: 10, clears: 1, shards: 0, bossShardZones: [9] }, game });
 
     click(byExactText(container, "攻 撃"));
     await flush(1200);
@@ -57,13 +59,24 @@ describe("最終海域(海域10)の再挑戦", () => {
     expect(container.textContent).toContain("境 界 を 越 え た");
     const meta = readMeta();
     expect(meta.clears, "周回クリア回数が加算されていない").toBe(2);
-    // ボス撃破は常に記憶結晶(kind:shards、+1)を1個ドロップする(rollDrops参照)。
-    // 以前はここだけ通常の拾う処理(takePure)を経由せず、未回収の記憶結晶をそのまま
-    // 倉庫へ個別アイテムとして入れていた実バグがあった(レビュー指摘:「ラスボスを倒すと
-    // 記憶結晶が倉庫に格納されてしまう」)。修正後は他の経路と同じく即時に残響片へ
-    // 変換されるため、再挑戦分(2)+この+1で合計3になる。
-    expect(meta.shards, "2回目以降の最終ボス撃破なのに再挑戦分+記憶結晶ドロップの合計になっていない").toBe(3);
-    // 記憶結晶が個別アイテムのまま倉庫(meta.carried)に残っていないことも確認する。
+    expect(meta.shards, "記憶結晶を受け取り済みの最終ボスで残響片が増えている").toBe(0);
+    expect((meta.carried || []).some((it) => it.itemId === "shard"), "記憶結晶が倉庫に個別アイテムとして残っている").toBe(false);
+  });
+
+  it("最終ボスを初めて倒した時は、記憶結晶1つ分(残響片+1)だけ入り、倉庫には残らない", async () => {
+    const crew = makeCrewFixture({ type: "harpoon", atk: 999 });
+    const game = baseGame({
+      phase: "battle", crew: [crew], enemies: [finalBossFixture()], turnIdx: 0,
+      depth: 100, node: 0, nodes: ["boss"],
+    });
+    const { container } = await renderGame({ meta: { checkpoint: 10, clears: 0, shards: 0 }, game });
+
+    click(byExactText(container, "攻 撃"));
+    await flush(1200);
+
+    const meta = readMeta();
+    expect(meta.shards, "初めての最終ボス撃破で記憶結晶1つ分になっていない").toBe(1);
+    expect(meta.bossShardZones).toContain(9);
     expect((meta.carried || []).some((it) => it.itemId === "shard"), "記憶結晶が倉庫に個別アイテムとして残っている").toBe(false);
   });
 });

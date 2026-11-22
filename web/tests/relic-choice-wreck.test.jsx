@@ -67,7 +67,9 @@ describe("残骸調査で遺物が出た時の3択", () => {
     expect(g.node, "次のノードへ進んでいない").toBe(1);
   });
 
-  it("遺物枠が満杯の時に選ぶと、収納へ回される", async () => {
+  // 2026-11-22: 枠が満杯の時は黙って収納へ回すのをやめ、入れ替えるか収納へ入れるかを選ぶ画面を出す
+  // (レビュー「遺物が変更できない」)。
+  it("遺物枠が満杯の時に選ぶと入れ替え画面が出て、「装着せず収納へ入れる」で収納へ回される", async () => {
     const crew = makeCrewFixture();
     const existingRelics = [
       { id: "r1", kind: "relic", relicId: "coilHeart", name: "螺旋の心臓", desc: "d", rarity: "rare" },
@@ -86,10 +88,43 @@ describe("残骸調査で遺物が出た時の3択", () => {
     const chosenName = g0.relicChoice[0].name;
     click(byContainsText(container, chosenName, ".sd-cell"));
     await flush();
+    expect(container.textContent, "入れ替え画面が出ていない").toContain("どの遺物と入れ替える?");
+
+    click(byExactText(container, "装着せず収納へ入れる"));
+    await flush();
 
     const g = readGame();
     expect(g.relics.length, "枠が満杯なのに増えてしまっている").toBe(2);
     expect(g.bag.some((x) => x.name === chosenName), "選んだ遺物が収納へ回されていない").toBe(true);
     expect(container.textContent, "収納へ回した旨のログが出ていない").toContain("収納へ回した");
+  });
+
+  it("遺物枠が満杯の時に選んで「これと入れ替える」と、外した遺物が収納へ入り、選んだ遺物を装着する", async () => {
+    const crew = makeCrewFixture();
+    const existingRelics = [
+      { id: "r1", kind: "relic", relicId: "coilHeart", name: "螺旋の心臓", desc: "d", rarity: "rare" },
+      { id: "r2", kind: "relic", relicId: "ballast", name: "均衡バラスト", desc: "d", rarity: "rare" },
+    ];
+    const game = baseGame({ phase: "wreck", eventDone: false, crew: [crew], relics: existingRelics, bag: [] });
+
+    const { container } = await withRelicRoll(async () => {
+      const r = await renderGame({ meta: { relicSlots: 2 }, game });
+      click(byExactText(r.container, "調査する"));
+      await flush();
+      return r;
+    });
+
+    const chosen = readGame().relicChoice[0];
+    click(byContainsText(container, chosen.name, ".sd-cell"));
+    await flush();
+    const swapCell = Array.from(container.querySelectorAll(".sd-cell")).find((el) => el.textContent.includes("螺旋の心臓") && el.textContent.includes("これと入れ替える"));
+    click(swapCell);
+    await flush();
+
+    const g = readGame();
+    expect(g.relics.map((r) => r.name)).toContain(chosen.name);
+    expect(g.relics.map((r) => r.name), "外したはずの遺物がまだ付いている").not.toContain("螺旋の心臓");
+    expect(g.bag.some((x) => x.name === "螺旋の心臓"), "外した遺物が収納へ入っていない").toBe(true);
+    expect(g.relicChoice, "3択が閉じていない").toBe(null);
   });
 });

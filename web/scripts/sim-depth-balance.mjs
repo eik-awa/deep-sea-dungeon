@@ -77,7 +77,8 @@ function makeGear(depth, opts = {}) {
 const HP_TIER  = [0.80, 0.90, 1.00, 1.05, 1.12, 1.18, 1.25, 1.38, 1.52, 1.65];
 const ATK_TIER = [0.90, 1.00, 1.02, 1.10, 1.15, 1.20, 1.26, 1.32, 1.38, 1.45];
 const DEF_TIER = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4];
-const rookieMercy = (depth) => (depth <= 30 ? 0.40 : depth >= 100 ? 1 : 0.40 + (depth - 30) * ((1 - 0.40) / 70));
+// 2026-11-22: 実機と同期(深度1の0.9から深度100の1.6まで直線。ボスも同じ曲線)。
+const rookieMercy = (depth) => (depth >= 100 ? 1.6 : 0.9 + (Math.max(1, depth) - 1) * ((1.6 - 0.9) / 99));
 const zoneOf = (depth) => Math.min(9, Math.floor((depth - 1) / 10));
 const layerOf = (depth) => ((depth - 1) % 10) + 1;
 
@@ -105,8 +106,9 @@ function makeEnemy(depth, partySize) {
 // 初見パーティにぶつかっていた — これが「3海域目まで普通に到達できない」の最大要因
 // だった(詳細はStillDepths.jsx側のbossMercyコメント参照)。海域ごとに固定値で手加減し、
 // 海域4のボス(深度40)から通常の強さに戻す。
-const BOSS_MERCY_BY_ZONE = [0.4, 0.42, 0.46, 1];
-const bossMercy = (depth) => BOSS_MERCY_BY_ZONE[Math.min(3, zoneOf(depth))];
+// 2026-11-21: 実機と同期(海域4〜6を段階化)。メタ進行込みの検証は sim-meta-progression.mjs を使う
+// (このファイルは「深度1から1回潜るだけ」のモデルで、チェックポイント再開・鍛冶・遺物を含まない)。
+const bossMercy = (depth) => rookieMercy(depth);
 function makeBoss(depth, partySize) {
   const z = zoneOf(depth);
   const mercy = bossMercy(depth);

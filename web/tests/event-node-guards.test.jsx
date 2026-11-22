@@ -50,4 +50,25 @@ describe("地点イベントの単発性", () => {
     // 12,18…になる。
     expect(g.crew[0].buffT).toBe(6);
   });
+
+  // 回帰テスト(実バグ): 上の連打ガード(eventDone)は同じノード内の多重クリックは防ぐが、
+  // 祝福が切れる前に別の人魚ノードへ再び出会う(=eventDoneが別ノードでfalseに戻る)経路は
+  // 防げていなかった。buffAtkを既存値へ += していたため、切れる前に何度も出会うだけで
+  // 攻撃力上昇が際限なく重なり続けていた(2026-11-21に指示を受けて撤去)。
+  it("祝福が切れる前に別の人魚ノードで再び祝福を受けても、攻撃力上昇は重ねがけされない", async () => {
+    // 既に1回祝福を受けて buffAtk=0.25・buffT=3(切れる前)の状態を、2つ目の人魚ノードで再現する。
+    const crew = makeCrewFixture({ buffAtk: 0.25, buffT: 3 });
+    const game = baseGame({ phase: "mermaid", eventDone: false, crew: [crew] });
+    const { container } = await renderGame({ game });
+
+    const btn = byExactText(container, "祝福を受ける");
+    click(btn);
+    await flush(200);
+
+    const g = readGame();
+    // 重ねがけされていたら 0.25 + 0.25 = 0.5 になる。Math.max で更新されるなら 0.25 のまま。
+    expect(g.crew[0].buffAtk).toBe(0.25);
+    // 持続ターンは満タン(6)へ更新される(以前から Math.max で、ここは変更していない)。
+    expect(g.crew[0].buffT).toBe(6);
+  });
 });

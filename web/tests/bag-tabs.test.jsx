@@ -45,7 +45,9 @@ describe("装備・収納のタブ(装備/中身)", () => {
     expect(byExactText(container, "潜航をやめて母船へ戻る"), "中身タブで帰還ボタンが見えない").toBeTruthy();
   });
 
-  it("装備・収納を開くたび、既定タブ(装備)に戻る(前回「中身」を見ていても引き継がない)", async () => {
+  // 2026-11-22: レビュー「道具を頻繁に捨てて整理するのに、いちいち船員(装備)タブを先に開かされる」
+  // を受け、開くたびに「装備」へ戻すのをやめ、前回開いていたタブのまま開くようにした。
+  it("装備・収納を閉じて再び開くと、前回開いていた「中身」タブのまま開く", async () => {
     const medkit = { id: "mk-1", kind: "item", itemId: "medkit", name: "救命キット", asset: "medkit", rarity: "std" };
     const game = baseGame({ phase: "wreck", eventDone: true, crew: [makeCrewFixture()], bag: [medkit], bagOpen: false });
     const { container } = await renderGame({ game });
@@ -62,6 +64,17 @@ describe("装備・収納のタブ(装備/中身)", () => {
     click(byContainsText(container, "装備・収納", "button"));
     await flush();
 
-    expect(container.textContent, "再度開いたのに前回の「中身」タブを引き継いでいる").toContain("クルーと装備");
+    expect(container.textContent, "前回の「中身」タブが引き継がれていない").not.toContain("クルーと装備");
+    expect(container.textContent).toContain("救命キット");
+  });
+
+  it("収納が満杯の案内から「収納を整理する」で開くと、捨てる操作のある「中身」タブで開く", async () => {
+    const game = baseGame({ depth: 10, phase: "zoneClear", eventDone: true, crew: [makeCrewFixture()], bag: [], full: true,
+      drops: [{ id: "g1", kind: "gear", slot: "suit", band: "shallow", name: "テスト耐圧服", rarity: "std", asset: "suit_shallow_1", hp: 5, atk: 0, def: 1 }] });
+    const { container } = await renderGame({ game });
+
+    click(byExactText(container, "収納を整理する"));
+    await flush();
+    expect(container.textContent, "「装備」タブで開いている").not.toContain("クルーと装備");
   });
 });
