@@ -144,13 +144,13 @@ export function makeDRSim(opts = {}) {
       ctx.time += 2.6;
       // ---- プレイヤーの行動(1ターン1回) ----
       const bossCharging = enemies.some((e) => e.boss && e.charge && e.hp > 0);
-      const useItem = (id) => { const i = r.inv.findIndex((x) => x.kind === "item" && x.itemId === id); if (i < 0) return false; r.inv.splice(i, 1); return true; };
+      const spendItem = (id) => { const i = r.inv.findIndex((x) => x.kind === "item" && x.itemId === id); if (i < 0) return false; r.inv.splice(i, 1); return true; };
       let acted = false;
-      if (p.hp < mx * 0.3 && useItem(p.hp < mx * 0.2 ? "berryBig" : "berrySmall")) { p.hp = Math.min(mx, p.hp + Math.round(mx * (p.hp < mx * 0.2 ? 0.75 : 0.35))); acted = true; }
-      else if (p.hp < mx * 0.3 && useItem("berryBig")) { p.hp = Math.min(mx, p.hp + Math.round(mx * 0.75)); acted = true; }
-      else if (p.poison > 0 && p.hp < mx * 0.5 && useItem("antidote")) { p.poison = 0; p.hp = Math.min(mx, p.hp + Math.round(mx * 0.1)); acted = true; }
+      if (p.hp < mx * 0.3 && spendItem(p.hp < mx * 0.2 ? "berryBig" : "berrySmall")) { p.hp = Math.min(mx, p.hp + Math.round(mx * (p.hp < mx * 0.2 ? 0.75 : 0.35))); acted = true; }
+      else if (p.hp < mx * 0.3 && spendItem("berryBig")) { p.hp = Math.min(mx, p.hp + Math.round(mx * 0.75)); acted = true; }
+      else if (p.poison > 0 && p.hp < mx * 0.5 && spendItem("antidote")) { p.poison = 0; p.hp = Math.min(mx, p.hp + Math.round(mx * 0.1)); acted = true; }
       else if (bossCharging && p.hp < mx * 0.7) { p.guard = true; p.hp = Math.min(mx, p.hp + Math.round(mx * 0.05)); acted = true; }
-      else if (kind === "boss" && turn === 1 && !(p.atkUp > 0) && useItem("spore")) { p.atkUp = 3 + sk(meta, "sporeTurnsBonus") + 1; acted = true; }
+      else if (kind === "boss" && turn === 1 && !(p.atkUp > 0) && spendItem("spore")) { p.atkUp = 3 + sk(meta, "sporeTurnsBonus") + 1; acted = true; }
       else {
         const alive = enemies.filter((e) => e.hp > 0);
         const bp = D.bombPowerAt(r.floor);
@@ -158,7 +158,7 @@ export function makeDRSim(opts = {}) {
         let best = null, bv = -1;
         for (const w of ready) { const x = weaponValue(w, r, meta, enemies); if (x.v > bv) { bv = x.v; best = { w, t: x.target }; } }
         const bombV = alive.reduce((a, e) => a + Math.min(e.hp, bp) * (e.atk + 1) / 10 * (bp >= e.hp ? 1.6 : 1), 0);
-        if (alive.length >= 2 && bombV > bv * 1.6 && useItem("bomb")) { for (const e of alive) e.hp = Math.max(0, e.hp - bp); acted = true; }
+        if (alive.length >= 2 && bombV > bv * 1.6 && spendItem("bomb")) { for (const e of alive) e.hp = Math.max(0, e.hp - bp); acted = true; }
         else if (best) { attack(best.w, best.t, r, meta, enemies); acted = true; }
       }
       if (!acted) { p.guard = true; }

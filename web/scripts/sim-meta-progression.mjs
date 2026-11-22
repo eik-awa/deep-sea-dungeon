@@ -501,9 +501,11 @@ function makeSim(srcPath, opts = {}) {
         break;
       }
       case "signal": {
-        const types = Object.keys(CT);
+        // 2026-11-22: 本体と同じく、隊にいる職種は候補に出さない(同じ職種を2人入れられない)
+        const types = Object.keys(CT).filter((t) => !d.crew.some((x) => x && x.type === t));
+        if (!types.length) break;
         const picked = [];
-        while (picked.length < 3) { const t = pick(types); if (!picked.includes(t)) picked.push(t); }
+        while (picked.length < Math.min(3, types.length)) { const t = pick(types); if (!picked.includes(t)) picked.push(t); }
         const cands = picked.map((t) => G.makeCrew(d.depth, { type: t }));
         const val = (c) => c.atk * 3 + c.maxHp;
         const best = cands.sort((a, b) => val(b) - val(a))[0];

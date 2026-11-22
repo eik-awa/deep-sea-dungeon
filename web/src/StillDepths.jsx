@@ -3550,7 +3550,7 @@ export default function StillDepths() {
       return startBattlePhase(s, kind);
     }
     s.phase = kind;
-    if (kind === "signal") s.recruit = rollRecruits(s.depth);
+    if (kind === "signal") s.recruit = rollRecruits(s.depth, s.crew);
     return s;
   }
   // enterNode から分離: 実際に戦闘フェーズへ入る処理(敵生成・開幕効果)。
@@ -4352,7 +4352,7 @@ export default function StillDepths() {
         return { ...s, confirm: "drops", full: false };
       }
       if ((s.phase === "wreck" || s.phase === "supply") && !s.eventDone) return { ...s, confirm: "event" };
-      if (s.phase === "signal" && s.recruit && !s.eventDone) return { ...s, confirm: "signal" };
+      if (s.phase === "signal" && s.recruit?.length && !s.eventDone) return { ...s, confirm: "signal" };
       // 2026-11-12: 遺物の3択を選ばずに進もうとした時も、信号・戦利品と同じく一度確認を挟む
       // (選ばなかった3点はいずれも失われるため)。
       if (s.phase === "wreck" && s.relicChoice) {
@@ -4779,19 +4779,26 @@ export default function StillDepths() {
     });
   }
   // 救難信号: 候補3人から1人だけ勧誘できる
-  function rollRecruits(depth) {
-    const types = Object.keys(CREW_TYPES);
-    const picked = [];
-    while (picked.length < 3) {
-      const t = pick(types);
-      if (!picked.includes(t) || picked.length >= types.length) picked.push(t);
+  // 2026-11-22: 同じ職種のクルーを隊に2人入れられないようにした。以前は隊にいる職種も候補に
+  // 出て、そのまま勧誘できた(出航時の編成は重複なしで抽選しているのに、潜航中に重複していた)。
+  // 隊にいない職種だけから選ぶ。残りが3種未満ならその数だけ出し、全職種がそろっていれば0人になる。
+  function rollRecruits(depth, crew) {
+    const inParty = new Set((crew || []).filter(Boolean).map((c) => c.type));
+    const types = Object.keys(CREW_TYPES).filter((t) => !inParty.has(t));
+    for (let i = types.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [types[i], types[j]] = [types[j], types[i]];
     }
-    return picked.map((t) => makeCrew(depth, { type: t }));
+    return types.slice(0, 3).map((t) => makeCrew(depth, { type: t }));
   }
+  // 隊(交代で外す枠 exceptSlot を除く)に同じ職種がいるか
+  const hasSameType = (crew, type, exceptSlot = -1) => (crew || []).some((x, i) => x && i !== exceptSlot && x.type === type);
   function recruit(c) {
     setG((s) => {
       let n = { ...s, eventDone: true, recruit: null };
       const empty = n.crew.findIndex((x) => !x);
+      // 空席が無い時は最後の枠と入れ替えるので、その枠は重複の判定から外す
+      if (hasSameType(n.crew, c.type, empty >= 0 ? -1 : n.crew.length - 1)) return s;
       const nc = { ...c, baseMaxHp: c.maxHp, cd: 0, buffAtk: 0, guard: 0, down: false };
       if (empty >= 0) n.crew = n.crew.map((x, i) => i === empty ? nc : x);
       else n.crew = [...n.crew.slice(0, -1), nc]; // 空席が無ければ最後の枠と入れ替え
@@ -4809,6 +4816,7 @@ export default function StillDepths() {
   }
   function swapRecruit(c, slot) {
     setG((s) => {
+      if (hasSameType(s.crew, c.type, slot)) return s;
       let n = { ...s, eventDone: true, recruit: null };
       const nc = { ...c, baseMaxHp: c.maxHp, cd: 0, buffAtk: 0, guard: 0, down: false };
       n.crew = n.crew.map((x, i) => i === slot ? nc : x);
@@ -5486,7 +5494,9 @@ export default function StillDepths() {
                 <Rss size={32} color="var(--amber)" strokeWidth={1.3} style={{ margin: "0 auto 12px" }} />
                 <div style={{ fontFamily: "var(--mono)", fontSize: 14, letterSpacing: ".18em", color: "var(--amber)" }}>救難信号</div>
                 <div style={{ fontSize: 12, color: "var(--ink-dim)", marginTop: 7, lineHeight: 1.8 }}>
-                  生存者の反応を3つ捕捉した。<b style={{ color: "var(--ink)" }}>連れて行けるのは1人だけ</b>。
+                  {g.recruit && g.recruit.length === 0 && !g.eventDone
+                    ? <>反応はあったが、隊にいない職種の生存者は見つからなかった。</>
+                    : <>生存者の反応を{g.recruit?.length || 3}つ捕捉した。<b style={{ color: "var(--ink)" }}>連れて行けるのは1人だけ</b>(隊にいる職種は加えられない)。</>}
                 </div>
               </div>
               {g.recruit && !g.eventDone && (
@@ -7618,7 +7628,7 @@ function HelpOverlay({ tabBar }) {
                   { label: "行商", desc: "廃品回収で貯めた鉄屑を使って、回復キットなどの消耗品と交換できます(スキル「行商の顔なじみ/信用」で割引)。" },
                   { label: "関所", desc: "収納品(ロック中のものを除く)を1つ捧げると無傷で通過できます。何も捧げず強行突破すると、隊全員が被ダメージ(スキル「関所の心得」で軽減、戦闘不能にはなりません)。" },
                   { label: "人魚", desc: "出会うと隊全体に一定ターンの攻撃力上昇の祝福がかかります(スキル「人魚との縁/誓約」で効果量・持続ターンが伸びます)。" },
-                  { label: "救難信号", desc: "3人の候補から1人だけ選んで隊に迎え入れられます。迎え入れた職種は名簿に永続登録され、以後の出航編成の抽選対象になります(名簿を増やす主な手段です)。出現率はスキル「救難感度I/II」で上がります。" },
+                  { label: "救難信号", desc: "3人の候補から1人だけ選んで隊に迎え入れられます。隊にいる職種は候補に出ません(同じ職種は1人まで)。迎え入れた職種は名簿に永続登録され、以後の出航編成の抽選対象になります(名簿を増やす主な手段です)。出現率はスキル「救難感度I/II」で上がります。" },
                 ].map((n) => (
                   <div key={n.label} style={{ display: "flex", gap: 10, padding: "7px 10px", background: "rgba(6,14,24,.5)", borderRadius: 8 }}>
                     <div style={{ minWidth: 62, flexShrink: 0, fontSize: 11, fontWeight: 700, color: "var(--cyan)" }}>{n.label}</div>
