@@ -22,6 +22,25 @@ import { describe, it, expect } from "vitest";
 import { renderGame, byContainsText, byExactText, byAriaLabel, click, flush, readMeta } from "./helpers.jsx";
 
 describe("鍛冶画面(強化素材・消耗品を消費して装備を永久強化)", () => {
+  // 2026-12 ユーザー報告: 強化素材は手持ち全部を一括投入するため、最大Lv(15)に届いて
+  // 余った分まで消えていた。最大Lvまでに必要な分だけを使い、余りは手元に残す。
+  it("強化素材は最大Lvまでに必要な分だけ消費され、余りは残る", async () => {
+    const weapon = { id: "w1", kind: "gear", slot: "weapon", band: "shallow", name: "武器のみ", rarity: "std", asset: "weapon_shallow_1", hp: 0, atk: 10, def: 0, baseHp: 0, baseAtk: 10, baseDef: 0, forgeLv: 14, forgeProgress: 0 };
+    // forgeLevelCost(14) = ceil(15^1.8) = 131
+    const { container } = await renderGame({ meta: { roster: ["harpoon"], carried: [weapon], forgeMaterial: 1000 } });
+    click(byContainsText(container, "鍛冶", ".sd-hometab"));
+    await flush();
+    click(byContainsText(container, "武器のみ", "button"));
+    await flush();
+    click(byAriaLabel(container, "強化素材(手持ち1000)", ".sd-forge-fuel-tile"));
+    await flush();
+    click(byExactText(container.querySelector(".sd-fs-actions"), "まとめて使う"));
+    await flush();
+    const meta = readMeta();
+    expect(meta.carried.find((x) => x.id === "w1").forgeLv).toBe(15);
+    expect(meta.forgeMaterial, "最大Lvに届いて余った強化素材が消えている").toBe(1000 - Math.ceil(15 ** 1.8));
+  });
+
   it("装備を先に選び、強化素材を複数選んでまとめて適用すると、まとめて消費されレベルが上がる", async () => {
     const weapon = { id: "w1", kind: "gear", slot: "weapon", band: "shallow", name: "武器のみ", rarity: "std", asset: "weapon_shallow_1", hp: 0, atk: 10, def: 0, baseHp: 0, baseAtk: 10, baseDef: 0, forgeLv: 0, forgeProgress: 0 };
     // forgeLevelCost: lv0→1は1unit、lv1→2は4unit、lv2→3は8unit。強化素材13個なら

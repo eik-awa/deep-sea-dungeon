@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import ICON_IMG from "./assets/icons/index.js";
 import MESSAGES from "./messages.json";
+import { OTHER_APPS, appStoreUrlOf } from "./otherApps.js";
 
 /* ------------------------------------------------------------
    素材レジストリ
@@ -663,10 +664,24 @@ function forgeLevelCost(lv) {
 // 必ず一致するようにする(ズレがあると「見た目は上がったのに実際は違う」不具合の元になる)。
 // 最大レベルに達した後は残りの unit を消費しない(consumedCount で呼び出し側に伝え、
 // 呼び出し側はそれより後ろの素材を消費・除去しないようにする=無駄遣いしない)。
+// fuelUnits の要素は数値(その量を丸ごと使う=アイテム燃料)か、{ pool: n }(強化素材の
+// 数値プール。最大Lvに届くのに必要な分だけを使い、余りは手元に残す)。materialUsed は
+// プールから実際に使った量。2026-12 ユーザー報告: 以前は強化素材を「手持ち全部」で投入し、
+// 最大Lvに届いて余った分も消えていた(Lv15到達時に progress=0 へ切り捨て)。
+function forgeUnitsToMax(lv, progress) {
+  let need = 0;
+  for (let l = lv; l < FORGE_LV_MAX; l++) need += forgeLevelCost(l);
+  return Math.max(0, need - progress);
+}
 function simulateForge(startLv, startProgress, fuelUnits) {
-  let lv = startLv, progress = startProgress, consumedCount = 0;
-  for (const u of fuelUnits) {
+  let lv = startLv, progress = startProgress, consumedCount = 0, materialUsed = 0;
+  for (const f of fuelUnits) {
     if (lv >= FORGE_LV_MAX) break;
+    let u = f;
+    if (typeof f === "object" && f) {
+      u = Math.min(f.pool, forgeUnitsToMax(lv, progress));
+      materialUsed += u;
+    }
     progress += u;
     consumedCount += 1;
     while (lv < FORGE_LV_MAX && progress >= forgeLevelCost(lv)) {
@@ -675,7 +690,7 @@ function simulateForge(startLv, startProgress, fuelUnits) {
     }
   }
   if (lv >= FORGE_LV_MAX) progress = 0;
-  return { lv, progress, levelsGained: lv - startLv, consumedCount };
+  return { lv, progress, levelsGained: lv - startLv, consumedCount, materialUsed };
 }
 function gearForgeBase(item) {
   return {
@@ -1477,6 +1492,10 @@ const DEFAULT_META = {
   confirmLeaveDrops: true,
   // ── 広告(リワード共通・1日3回) ──
   rewardAd: null,    // { date, count }
+  // ── 珊瑚の祠 ──
+  shrineSlot: null,    // 最後に挑戦した時間帯("2026-12-01#morning")
+  shrineSeenMax: 0,    // これまでに見た最大時刻(時計の巻き戻しの見分け)
+  shrineReward: null,  // 受け取りが残っている報酬 { converted: [], reward2x }
 };
 // 遺物をストレージの個別アイテムから「強化素材」という1種類の数へ統一したため、旧セーブの
 // meta.carried に残っている遺物アイテムは、そのレア度ぶんの強化素材へ一度だけ変換して除去する。
@@ -1558,6 +1577,72 @@ const consumeRewardAdUse = (meta, context) => {
   const counts = { ...prevCounts, [context]: (prevCounts[context] || 0) + 1 };
   return { ...meta, rewardAd: { date: today, counts } };
 };
+
+/* ------------------------------------------------------------
+   珊瑚の祠 — いつでも開いている祠。朝・昼・夜の時間帯ごとに1回ずつ挑戦できる(潜航とは別枠)。
+   ダンジョンローグの「宝樹の祠」と同じ仕組み(2026-12-01)。灯り海月をすくうと潮の真珠が1つ
+   手に入り、持出枠+1 か 残響片+1 に変えられる。報酬2倍の広告は「物資2倍」と同じ1日5回の枠を使う
+   (スキルの通貨は渋くする方針のため、祠のために広告の回数を増やさない)。
+   決まった期間だけ、祠の名前を変える(SHRINE_PERIODS)。報酬は変えない。
+   時刻の改ざんはソフト方式で防ぐ: これまで見た最大時刻(meta.shrineSeenMax)より端末の時計が
+   前に戻ったら、本来の時刻に追いつくまで挑戦させない(ペナルティなし)。
+------------------------------------------------------------ */
+const SHRINE_JST_OFFSET = 9 * 3600_000;   // 日付の境目は JST 固定(端末のタイムゾーンに依存させない)
+const SHRINE_CLOCK_SKEW = 120_000;        // 時計の揺らぎの許容(2分)
+const SHRINE_TURNS = 3;                   // 灯り海月が留まるターン数
+// 時間帯(JST)。from〜to 時。夜は翌朝5時まで(0〜5時は前の日の夜として数える)。
+const SHRINE_SLOTS = [
+  { id: "morning", label: "朝", from: 5, to: 11 },
+  { id: "noon",    label: "昼", from: 11, to: 17 },
+  { id: "night",   label: "夜", from: 17, to: 29 },
+];
+const SHRINE_DAY_START_H = 5; // 時間帯の1日は朝5時に始まる
+const shrineSlotAt = (t) => {
+  const shifted = t + SHRINE_JST_OFFSET - SHRINE_DAY_START_H * 3600_000;
+  const day = new Date(shifted).toISOString().slice(0, 10);
+  const h = new Date(shifted).getUTCHours() + SHRINE_DAY_START_H; // 5〜28
+  const idx = SHRINE_SLOTS.findIndex((x) => h >= x.from && h < x.to);
+  const slot = SHRINE_SLOTS[idx];
+  return { slot, next: SHRINE_SLOTS[(idx + 1) % SHRINE_SLOTS.length], key: `${day}#${slot.id}` };
+};
+const slotHourLabel = (h) => `${h >= 24 ? "翌" : ""}${h % 24}:00`;
+const slotRangeLabel = (x) => `${slotHourLabel(x.from)}〜${slotHourLabel(x.to)}`;
+// 今日(朝5時に始まる1日)の時間表。過ぎた時間帯 / いまの時間帯 / これからの時間帯
+function shrineTimetable(st) {
+  const cur = SHRINE_SLOTS.indexOf(st.slot);
+  return SHRINE_SLOTS.map((x, i) => ({
+    ...x,
+    state: i < cur ? "past" : i > cur ? "later" : st.claimedSlot ? "done" : st.clockBack ? "wait" : "now",
+  }));
+}
+// 名前を変える期間の一覧(JST。古い順)。start 〜 last の日(last の日の終わりまで)。次の期間はここに1件足す。
+const SHRINE_PERIODS = [
+  { start: "2026-12-25", last: "2027-01-03", name: "年末年始の祠開き" },
+].map((p) => ({
+  ...p,
+  named: true,
+  startMs: Date.parse(`${p.start}T00:00:00+09:00`),
+  endMs: Date.parse(`${p.last}T00:00:00+09:00`) + 86400_000, // この時刻より前まで
+  startLabel: p.start.slice(5).replace("-", "."),
+  endLabel: p.last.slice(5).replace("-", "."),
+}));
+const SHRINE_DEFAULT_PERIOD = { name: null, named: false };
+const shrinePeriodAt = (now) => SHRINE_PERIODS.find((p) => now >= p.startMs && now < p.endMs) || SHRINE_DEFAULT_PERIOD;
+function shrineStatus(meta) {
+  const now = Date.now();
+  const clockBack = now < (meta?.shrineSeenMax || 0) - SHRINE_CLOCK_SKEW;
+  const { slot, next, key } = shrineSlotAt(now);
+  // meta.shrineSlot には、最後に挑戦した時間帯("2026-12-01#morning")を入れる。
+  const claimedSlot = meta?.shrineSlot === key;
+  return { now, clockBack, period: shrinePeriodAt(now), slot, next, slotKey: key, claimedSlot,
+    available: !clockBack && !claimedSlot };
+}
+// 見た最大時刻を前へ進める(巻き戻しを見分ける基準)
+const touchShrineSeen = (meta) => ({ ...meta, shrineSeenMax: Math.max(meta?.shrineSeenMax || 0, Date.now()) });
+// いまの時間帯の挑戦を確定する
+const commitShrineSlot = (meta) => ({ ...touchShrineSeen(meta), shrineSlot: shrineSlotAt(Date.now()).key });
+// 祠の報酬2倍の広告が使う回数の枠(物資2倍と共通)
+const SHRINE_AD_POOL = "double";
 function saveGameState(g) {
   try {
     const slim = { ...g, floats: [], hitId: null, busy: false };
@@ -2066,7 +2151,33 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 
 /* ── コンパクトクルー行(縦4×横2 = 最大8人・スクロールなし) ── */
 .sd-crew { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
-@media (max-width: 380px) { .sd-crew { grid-template-columns: 1fr; } }
+/* 2026-12 ユーザー報告: 以前は幅380px以下で1列にしていたため、iPhone SE 等では
+   4人で画面の大半、5人以上で行動ボタン・ログ・敵情報が画面外へ押し出され、ボス戦が
+   進行不能になっていた。常に2列とし、5人以上は4列の小タイル(.dense)に切り替える。
+   さらに潜航画面では、何人いてもクルー欄が画面の一定以上を占めないよう上限を設け、
+   入り切らない分はクルー欄の中だけでスクロールさせる(行動ボタンは必ず画面内に残る)。 */
+.sd-root-dive .sd-crew { flex-shrink: 0; max-height: 32dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sd-crew.dense { grid-template-columns: repeat(4, 1fr); }
+.sd-crew.dense .sd-cr { flex-direction: column; gap: 3px; padding: 6px 4px 5px; min-height: 0; border-radius: 12px; }
+.sd-crew.dense .sd-cr-icon { width: 36px; height: 36px; }
+.sd-crew.dense .sd-cr-icon img, .sd-crew.dense .sd-cr-icon svg { width: 38px !important; height: 38px !important; }
+.sd-crew.dense .sd-rar-overlay { display: none; }
+.sd-crew.dense .sd-cr-mid { width: 100%; align-items: center; }
+.sd-crew.dense .sd-cr-name, .sd-crew.dense .sd-wchip { display: none; }
+.sd-crew.dense .sd-cr-stat { width: 100%; flex-direction: column; gap: 2px; }
+.sd-crew.dense .sd-cr-bar { width: 100%; max-width: none; flex: none; }
+.sd-crew.dense .sd-cr-hp { font-size: 11px; }
+.sd-cr-buff { position: absolute; top: 3px; right: 4px; font-family: var(--mono); font-size: 11px;
+  color: var(--ok); line-height: 1; }
+.sd-crew:not(.dense) .sd-cr-buff { display: none; }
+/* 5人以上の時はボス画像の上余白も詰め、敵情報カードを見える位置に寄せる */
+.sd-stage.crowded .sd-field.hasboss { padding-top: 16vh; }
+.sd-stage.crowded .sd-boss-cinema { height: 30vh; }
+/* ── ユニット詳細(敵・味方をタップ) ── */
+.sd-uinfo-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 5px 0;
+  border-bottom: 1px solid var(--line); line-height: 1.6; }
+.sd-uinfo-row > span:first-child { color: var(--ink-dim); flex-shrink: 0; }
+.sd-uinfo-row > span:last-child { text-align: right; }
 .sd-cr { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px;
   border: 1px solid var(--line); background: var(--hull); min-height: 54px;
   border-radius: 14px; overflow: visible; cursor: pointer; }
@@ -2743,7 +2854,20 @@ function QuickUseRow({ bag, onUse }) {
 }
 
 // 敵カード(モジュールレベル=浮遊数字が再アニメしない)
-function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, cinema, compact }) {
+/* 走査(観測士の全域走査・残響レンズ)で看破した弱点/耐性を、観測記録(meta.scanned)へ
+   まとめて書き込む。以前は属性攻撃で当てた分(strike)しか記録されず、全域走査は
+   その戦闘中の表示(e.scanned)だけで終わっていたため、次回遭遇時にも図鑑にも残らなかった。
+   異常個体・擬態中の個体は strike と同じく記録しない。rec を直接書き換え、変化があれば true。 */
+function recordFullScan(rec, e) {
+  if (!e || !e.bookId || e.anomaly || e.veiled) return false;
+  const r = rec[e.bookId] || (rec[e.bookId] = { w: [], r: [] });
+  let changed = false;
+  for (const d of e.weak || []) if (!r.w.includes(d)) { r.w.push(d); changed = true; }
+  for (const d of e.resist || []) if (!r.r.includes(d)) { r.r.push(d); changed = true; }
+  return changed;
+}
+
+function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, onInfo, cinema, compact }) {
   const known = scanned[e.bookId] || { w: [], r: [] };
   const shown = e.scanned || e.exposed > 0 ? { w: e.weak, r: e.resist } : known;
   const unknown = [...e.weak, ...e.resist].some((t) => !shown.w?.includes(t) && !shown.r?.includes(t));
@@ -2774,7 +2898,7 @@ function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, cinema, compact 
   const visibleTags = allTags.slice(tagPage * TAGS_PER_PAGE, tagPage * TAGS_PER_PAGE + TAGS_PER_PAGE);
   return (
     <div className={`sd-enemy ${compact ? "compact" : ""} ${e.hp <= 0 ? "dead" : ""} ${e.anomaly ? "anom" : ""} ${e.boss ? "boss" : ""} ${cinema ? "cinema" : ""} ${aiming ? "aim" : ""} ${good ? "good" : ""} ${hitId === e.id ? "hit" : ""}`}
-      onClick={() => { if (aiming && e.hp > 0) onPick(e.id); }} role="button">
+      onClick={() => { if (aiming && e.hp > 0) onPick(e.id); else if (onInfo) onInfo(e.id); }} role="button">
       {mine.map((f) => (
         <div key={f.key} className="sd-float" style={{ color: f.color, fontSize: f.size }}>{f.text}</div>
       ))}
@@ -2866,7 +2990,8 @@ function CrewRow({ c, active, acted, pick, onPick, onInfo }) {
   const pct = (c.hp / c.maxHp) * 100;
   return (
     <div className={`sd-cr ${active ? "active" : ""} ${c.down ? "down" : ""} ${acted ? "acted" : ""} ${pick ? "pick" : ""}`}
-      onClick={pick ? onPick : onInfo} role="button">
+      onClick={pick ? onPick : onInfo} role="button" style={{ position: "relative" }}>
+      {c.buffAtk > 0 && <span className="sd-cr-buff">攻↑</span>}
       <div className="sd-cr-icon">
         <Icon assetId={c.asset} size={52} color={r.color} />
         <span className="sd-rar sd-rar-overlay" style={{ background: r.color, color: "#04121a" }}>
@@ -2997,6 +3122,9 @@ export default function StillDepths() {
   };
   const metaRef = useRef(meta); metaRef.current = meta;
   const [skillTip, setSkillTip] = useState(null);
+  // 敵・味方をタップした時の詳細シート({ kind: "crew" | "enemy", id })。中身は毎回 g から
+  // 引き直すので、開いたまま戦闘が進んでもHPや残りターンは最新のまま表示される。
+  const [unitInfo, setUnitInfo] = useState(null);
   // クルーカードの「装備:」「武器:」行をタップした時に詳細シートを出す。
   // 2026-11-08: 以前は装備名が素のテキストで並ぶだけで、タップしても何も起きなかった
   // (「作業着などが文字で載っているだけで分かりにくい」という指摘)。
@@ -3253,7 +3381,7 @@ export default function StillDepths() {
       setG((s) => ({ ...s, rewardAdPending: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: "unavailable" }));
       return;
     }
-    const sb = { ...gRef.current, rewardAdPending: context, rewardAdPendingSince: Date.now(), rewardAdFailedAt: null, rewardAdFailReason: null };
+    const sb = { ...gRef.current, rewardAdPending: context, rewardAdPendingSince: Date.now(), rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null };
     setG(sb);
     gRef.current = sb;
     native("rewardAd", { action: "show", context });
@@ -3281,9 +3409,27 @@ export default function StillDepths() {
     window.__onRewardAdResult__ = (context, result) => {
       const r = result === true ? "rewarded" : (result || "unavailable");
       native("progress", { event: "reward_ad_result", context, result: r });
+      // 珊瑚の祠の報酬2倍。祠の報酬は meta に残っているので、そちらを基準に同期的に判定する
+      // (祠を出たあとで結果が届いても、受け取りが残っていれば2倍にする)。
+      if (context === "shrine" && r === "rewarded") {
+        const s = gRef.current;
+        if (s.rewardAdPending !== "shrine" && s.rewardAdLateCtx !== "shrine") return; // 二重発火
+        const rw = metaRef.current?.shrineReward;
+        const ok = !!rw && !rw.reward2x;
+        const ns = { ...s, rewardAdPending: null, rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null,
+          shrine: ok && s.screen === "shrine" && s.shrine ? { ...s.shrine, reward2x: true } : s.shrine };
+        setG(ns); gRef.current = ns;
+        setMeta((prev) => {
+          let m = consumeRewardAdUse(prev, SHRINE_AD_POOL);
+          if (ok && m.shrineReward && !m.shrineReward.reward2x) m = { ...m, shrineReward: { ...m.shrineReward, reward2x: true } };
+          saveMeta(m);
+          return m;
+        });
+        return;
+      }
       if (r !== "rewarded") {
         setG((s) => (s.rewardAdPending === context
-          ? { ...s, rewardAdPending: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: r }
+          ? { ...s, rewardAdPending: null, rewardAdShowing: false, rewardAdFailedAt: Date.now(), rewardAdFailReason: r }
           : s));
         return;
       }
@@ -3291,9 +3437,12 @@ export default function StillDepths() {
       // ネイティブ側が結果コールバックを二重発火しても g 側・meta 側とも1回しか消費されないようにする。
       // (「まだ保留中か」を gRef 等で同期的に読んでから別に setMeta するのは非原子的で危険)
       let applied = false;
-      setG((s) => {
-        if (s.rewardAdPending !== context) return s;
+      setG((s0) => {
+        // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
+        // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
+        if (s0.rewardAdPending !== context && s0.rewardAdLateCtx !== context) return s0;
         applied = true;
+        const s = { ...s0, rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null };
         // コンテキストの一致だけでなく、まだ結果を適用して意味のある画面にいるかも
         // 確認する。これが無いと、広告の読み込み中に死亡を確定(あきらめる)した後で
         // 結果が遅れて届いた時、死亡画面(phase:"lost")を無料復活(phase:"battle")で
@@ -3337,8 +3486,12 @@ export default function StillDepths() {
       });
       if (context === "revive") native("progress", { event: "revive" });
     };
+    // ネイティブが広告の表示を始めた合図。ここから先は広告の再生時間なので、見張り番を止める。
+    window.__onRewardAdShowing__ = (context) => {
+      setG((s) => (s.rewardAdPending === context && !s.rewardAdShowing ? { ...s, rewardAdShowing: true } : s));
+    };
     window.__onInterstitialClosed__ = () => {};
-    return () => { delete window.__onRewardAdResult__; delete window.__onInterstitialClosed__; };
+    return () => { delete window.__onRewardAdResult__; delete window.__onRewardAdShowing__; delete window.__onInterstitialClosed__; };
   }, []);
 
   // リワード広告の読み込み待ち(rewardAdPending)の見張り番。ネイティブ側から
@@ -3347,18 +3500,21 @@ export default function StillDepths() {
   // でも、ボタンが「読み込み中…」のまま永久に押せなくなるのを防ぐための安全弁。
   // 一定時間たっても解決しなければ、失敗扱いにして解除する(広告自体の結果は
   // 遅れて届いても g.rewardAdPending がもう一致しないため無視される=安全)。
+  // 以前はこの時間に「広告の再生時間」まで含まれていたため、読み込みに数秒+30秒広告+
+  // 終了画面で40秒を超え、視聴中に失敗扱い→後から届いた視聴完了が無視され、報酬が一度も
+  // 付かない実バグになっていた。表示開始の合図(rewardAdShowing)以降は数えない。
   useEffect(() => {
-    if (!g.rewardAdPending) return;
+    if (!g.rewardAdPending || g.rewardAdShowing) return;
     const since = g.rewardAdPendingSince || Date.now();
     const elapsed = Date.now() - since;
     const REWARD_AD_TIMEOUT = 40000;
     const id = setTimeout(() => {
       setG((s) => (s.rewardAdPending && s.rewardAdPendingSince === since
-        ? { ...s, rewardAdPending: null, rewardAdPendingSince: null, rewardAdFailedAt: Date.now(), rewardAdFailReason: "timeout" }
+        ? { ...s, rewardAdPending: null, rewardAdPendingSince: null, rewardAdLateCtx: s.rewardAdPending, rewardAdFailedAt: Date.now(), rewardAdFailReason: "timeout" }
         : s));
     }, Math.max(1000, REWARD_AD_TIMEOUT - elapsed));
     return () => clearTimeout(id);
-  }, [g.rewardAdPending, g.rewardAdPendingSince]);
+  }, [g.rewardAdPending, g.rewardAdPendingSince, g.rewardAdShowing]);
 
   // 在庫不足(nofill)はユーザー側の環境が原因ではないため、他と文言を分ける
   // (通信エラー・広告ブロック案内を出しても的外れになってしまう)。
@@ -3562,7 +3718,19 @@ export default function StillDepths() {
     registerSeen(s.enemies, s.depth);
     // 残響レンズ: 開幕で全弱点を看破(veiled中の個体の擬態も見抜く。表示上は弱点が
     // 見えているのに実際は耐性扱いのまま、という矛盾を避けるため veiled も同時に解く)。
-    if (hasRelic(s, "sonarLens")) s.enemies = s.enemies.map((e) => ({ ...e, scanned: true, veiled: false }));
+    if (hasRelic(s, "sonarLens")) {
+      s.enemies = s.enemies.map((e) => ({ ...e, scanned: true, veiled: false }));
+      const lensEnemies = s.enemies;
+      setMeta((prev) => {
+        const rec = JSON.parse(JSON.stringify(prev?.scanned || {}));
+        let changed = false;
+        for (const e of lensEnemies) if (recordFullScan(rec, e)) changed = true;
+        if (!changed) return prev;
+        const m = { ...prev, scanned: rec };
+        saveMeta(m);
+        return m;
+      });
+    }
     // 与圧電池 / 予圧起動: 戦闘開始時に全スキルCD解除
     if (hasRelic(s, "pressureCell") || skillHas(meta?.skills, "primeSkill")) s.crew = s.crew.map((c) => c ? { ...c, cd: 0 } : c);
     // 始動時の呼吸: 戦闘開始時にHP回復
@@ -3750,6 +3918,7 @@ export default function StillDepths() {
           for (const e of enemies) if (e.hp > 0) {
             if (e.veiled) { e.veiled = false; unveiled = true; }
             e.scanned = true; e.exposed = 3;
+            recordFullScan(scannedRec, e);
           }
           s = pushLog(s, `${c.name}の全域走査。敵の弱点が露わになった。`, true);
           // 擬態(veiled)を見破った瞬間だけの専用ログ。「気づき」の手応えを言葉で返す。
@@ -4923,7 +5092,7 @@ export default function StillDepths() {
   // 適用できるようにした。unit→レベルの変換自体は simulateForge に委ねる(プレビュー
   // 表示と必ず同じ計算を使うため)。
   // fuelIds には通常の持ち越しアイテムIDに加えて、強化素材(数値プール)を表す
-  // FORGE_MATERIAL_ID を1個だけ含められる(選ぶと「その時点の手持ち全部」を一括投入する)。
+  // FORGE_MATERIAL_ID を1個だけ含められる(選ぶと最大Lvまでに必要な分だけを手持ちから投入する)。
   const forgeGear = (gearId, fuelIds) => {
     setMeta((prev) => {
       const carried = prev.carried || [];
@@ -4938,7 +5107,7 @@ export default function StillDepths() {
       for (const fid of fuelIds) {
         if (fid === FORGE_MATERIAL_ID) {
           if (materialAvail > 0 && !plan.some((p) => p.kind === "material")) {
-            plan.push({ id: fid, unit: materialAvail, kind: "material" });
+            plan.push({ id: fid, unit: { pool: materialAvail }, kind: "material" });
           }
         } else {
           const fuel = carried.find((x) => x.id === fid && isForgeFuel(x));
@@ -4950,7 +5119,7 @@ export default function StillDepths() {
       if (result.consumedCount === 0) return prev;
       const used = plan.slice(0, result.consumedCount);
       const usedFuelIds = used.filter((p) => p.kind === "fuel").map((p) => p.id);
-      const consumedMaterial = used.some((p) => p.kind === "material") ? materialAvail : 0;
+      const consumedMaterial = Math.min(materialAvail, result.materialUsed || 0);
       const forged = { ...applyForgeLv(gear, result.lv), forgeProgress: result.progress };
       const nextCarried = carried.filter((x) => !usedFuelIds.includes(x.id)).map((x) => x.id === gearId ? forged : x);
       const m2 = { ...prev, forgeMaterial: materialAvail - consumedMaterial, carried: nextCarried };
@@ -4958,6 +5127,77 @@ export default function StillDepths() {
       return m2;
     });
   };
+  /* ---------- 珊瑚の祠(潜航とは別枠) ---------- */
+  // meta を同期的に更新して保存する(metaRef も次の描画を待たずに最新化する)
+  const updateMetaNow = (fn) => {
+    setMeta((prev) => {
+      const m2 = fn(prev);
+      metaRef.current = m2;
+      saveMeta(m2);
+      return m2;
+    });
+  };
+  // 祠を開いている間、見た最大時刻を前へ進めておく(時計の巻き戻しを見分ける基準)
+  useEffect(() => {
+    if (g.screen !== "shrine" || !metaRef.current) return;
+    const m = metaRef.current;
+    if (Date.now() > (m.shrineSeenMax || 0)) updateMetaNow(touchShrineSeen);
+  }, [g.screen]);
+  // 祠に入る。受け取りの残っている報酬があれば、その画面から始める。
+  const openShrine = () => {
+    setOverlay(null);
+    const rw = metaRef.current?.shrineReward;
+    setG({ screen: "shrine", shrine: rw ? { phase: "reward", converted: rw.converted || [], reward2x: !!rw.reward2x } : { phase: "intro" } });
+  };
+  // 「挑戦する」— すくうところまで進めるだけ。時間帯の確定は、すくい上げたとき(shrineApproach)に行う。
+  const shrineStart = () => {
+    const m = metaRef.current;
+    if (!m || !shrineStatus(m).available || m.shrineReward) return;
+    const ns = { ...gRef.current, shrine: { phase: "encounter", turn: 1 } };
+    setG(ns); gRef.current = ns;
+  };
+  // 灯り海月に近づく。SHRINE_TURNS 回で必ずすくえる。
+  const shrineApproach = () => {
+    const s = gRef.current;
+    if (s.screen !== "shrine" || s.shrine?.phase !== "encounter") return; // 連打ガード
+    const turn = (s.shrine.turn || 1) + 1;
+    if (turn > SHRINE_TURNS) {
+      const slot = shrineSlotAt(Date.now()).slot.id;
+      updateMetaNow((m) => ({ ...commitShrineSlot(m), shrineReward: { converted: [], reward2x: false } }));
+      native("progress", { event: "shrine_challenge", slot });
+      const ns = { ...s, shrine: { phase: "reward", converted: [], reward2x: false } };
+      setG(ns); gRef.current = ns;
+    } else {
+      const ns = { ...s, shrine: { ...s.shrine, turn } };
+      setG(ns); gRef.current = ns;
+    }
+  };
+  // 潮の真珠を1つ変える(持出枠 or 残響片)。2つのボタンをほぼ同時に押されても片方だけ通るよう、
+  // 判定は gRef.current で同期的に行い、その場で gRef.current も最新化する。
+  const shrineConvert = (kind) => {
+    const s = gRef.current;
+    const sh = s.shrine || {};
+    const total = 1 + (sh.reward2x ? 1 : 0);
+    const converted = sh.converted || [];
+    if (sh.phase !== "reward" || converted.length >= total) return;
+    const next = [...converted, kind];
+    const ns = { ...s, shrine: { ...sh, converted: next } };
+    setG(ns); gRef.current = ns;
+    updateMetaNow((m) => {
+      let m2;
+      if (kind === "slot") {
+        m2 = (m.carrySlots || 1) < CARRY_SLOT_MAX
+          ? { ...m, carrySlots: (m.carrySlots || 1) + 1 }
+          : { ...m, forgeMaterial: (m.forgeMaterial || 0) + CORE_OVERFLOW_MATERIAL };
+      } else {
+        m2 = { ...m, shards: (m.shards || 0) + 1 };
+      }
+      return next.length >= total
+        ? { ...m2, shrineReward: null }
+        : { ...m2, shrineReward: { ...(m.shrineReward || {}), converted: next } };
+    });
+  };
+
   // 潜航中に「メイン」へ戻る。以前は潜航を終了しないとタイトルへ戻れなかったが、
   // ゲームを終了させずにいつでもメインメニューへ行き来できるようにする。
   // clearGameState は呼ばない(進行中の潜航データはそのまま保持する)。現在の g を
@@ -5107,6 +5347,25 @@ export default function StillDepths() {
               {DEBUG ? "🛠 ステージ選択(全解放)" : "海域を選んで再挑戦"}
             </button>
           )}
+          {(() => {
+            const st = shrineStatus(meta);
+            return (
+              <button className="sd-btn amber sd-shrine-entry" style={{ position: "relative", padding: "8px 26px", lineHeight: 1.5 }}
+                onClick={openShrine}>
+                {st.period.named && <div style={{ fontSize: 11, opacity: 0.8, letterSpacing: ".1em" }}>🎉 {st.period.name}</div>}
+                <div style={{ fontSize: 14, letterSpacing: ".2em" }}>珊 瑚 の 祠</div>
+                <div className="sd-shrine-status" style={{ fontSize: 11, fontWeight: 400, opacity: 0.85, letterSpacing: ".04em" }}>
+                  {meta.shrineReward ? "報酬の受け取りが残っています"
+                    : st.available ? `いま挑戦できます（${st.slot.label} 〜${slotHourLabel(st.slot.to)}）`
+                    : `次は${st.next.label}の${slotHourLabel(st.next.from)}から`}
+                </div>
+                {(st.available || meta.shrineReward) && (
+                  <span style={{ position: "absolute", top: 5, right: 6, width: 8, height: 8, borderRadius: "50%",
+                    background: "var(--amber)", boxShadow: "0 0 6px var(--amber)" }} />
+                )}
+              </button>
+            );
+          })()}
           <button className="sd-btn sm" onClick={() => setOverlay("help")}>
             <FlaskConical size={13} style={{ marginRight: 5, verticalAlign: -2 }} />遊び方
           </button>
@@ -5117,6 +5376,167 @@ export default function StillDepths() {
         </div>
         {metaOverlays()}
         <HomeTabBar />
+      </div>
+    );
+  }
+
+  /* ---------- 珊瑚の祠(潜航とは別枠) ---------- */
+  if (g.screen === "shrine") {
+    const st = shrineStatus(meta);
+    const sh = g.shrine || { phase: "intro" };
+    const total = 1 + (sh.reward2x ? 1 : 0);
+    const remaining = total - (sh.converted || []).length;
+    const adLeft = rewardAdUsesLeft(meta, SHRINE_AD_POOL);
+    const adPending = g.rewardAdPending === "shrine";
+    const canAd = remaining > 0 && !sh.reward2x && adLeft > 0;
+    const turn = sh.turn || 1;
+    const slotFull = (meta.carrySlots || 1) >= CARRY_SLOT_MAX;
+    const leave = () => setG({ screen: "title" });
+    const panel = { maxWidth: 420, width: "100%", padding: 18, borderRadius: 14, background: "var(--hull)", border: "1px solid var(--line-2)" };
+    const glow = (size) => ({ margin: "4px auto 10px", width: size, height: size, borderRadius: "50%",
+      background: "radial-gradient(circle, rgba(255,210,127,.26), rgba(79,214,232,.08) 55%, transparent 72%)",
+      display: "flex", alignItems: "center", justifyContent: "center" });
+    return (
+      <div className="sd-root">
+        <style>{CSS}</style>
+        <Backdrop depth={1} />
+        <div className="sd-scan" /><div className="sd-vig" />
+        <div className="sd-title sd-shrine">
+          <div className="sd-en">{st.period.name || "1日3回 挑戦できる"}</div>
+          <h2 style={{ fontFamily: "var(--mono)", fontWeight: 300, fontSize: 26, letterSpacing: ".28em", textIndent: ".28em", color: "var(--amber)" }}>珊瑚の祠</h2>
+          {st.period.named && (
+            <div style={{ fontSize: 12, letterSpacing: ".15em", color: "var(--ink-dim)", marginTop: -8 }}>
+              {st.period.startLabel} 〜 {st.period.endLabel} 期間限定
+            </div>
+          )}
+
+          {sh.phase === "intro" && (
+            <div style={panel}>
+              <div style={glow(76)}><Sparkles size={38} color="var(--amber)" strokeWidth={1.5} /></div>
+              <div style={{ fontSize: 13, lineHeight: 1.8, color: "var(--ink)" }}>
+                朝・昼・夜に1回ずつ挑戦できます。<br />
+                灯り海月をすくうと潮の真珠が1つもらえ、<br />
+                持出枠か残響片に変えられます。
+              </div>
+              <div className="sd-shrine-table" style={{ marginTop: 14, textAlign: "left", border: "1px solid var(--line)", borderRadius: 8, overflow: "hidden" }}>
+                {shrineTimetable(st).map((x) => {
+                  const t = {
+                    past:  { text: "終了", color: "var(--ink-dimmer)" },
+                    done:  { text: "受け取り済み", color: "var(--ink-dim)" },
+                    now:   { text: "いま挑戦できます", color: "var(--amber)" },
+                    wait:  { text: "時刻を確認中", color: "var(--danger)" },
+                    later: { text: `${slotHourLabel(x.from)}から`, color: "var(--ink-dim)" },
+                  }[x.state];
+                  const isNow = x.state === "now" || x.state === "done" || x.state === "wait";
+                  return (
+                    <div key={x.id} className={`sd-shrine-row ${isNow ? "current" : ""}`} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px",
+                      background: isNow ? "rgba(255,210,127,.09)" : "transparent", borderTop: x.id === "morning" ? "none" : "1px solid var(--line)" }}>
+                      <span style={{ width: 22, fontSize: 14, fontWeight: 700, color: isNow ? "var(--amber)" : "var(--ink)" }}>{x.label}</span>
+                      <span style={{ flex: 1, fontSize: 12.5, color: "var(--ink)", fontFamily: "var(--mono)" }}>{slotRangeLabel(x)}</span>
+                      <span style={{ fontSize: 12, color: t.color, fontWeight: x.state === "now" ? 700 : 400 }}>{t.text}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--ink-dimmer)", marginTop: 6, lineHeight: 1.7 }}>
+                時刻は日本時間。5:00 で日付が変わります。<br />
+                報酬2倍の広告は、物資2倍の広告と合わせて1日5回までです。
+              </div>
+              {st.clockBack ? (
+                <div style={{ marginTop: 14, fontSize: 12.5, color: "var(--danger)", lineHeight: 1.8 }}>
+                  端末の時刻が実際より前に設定されています。<br />正しい時刻に戻すと挑戦できます。
+                </div>
+              ) : st.available ? (
+                <>
+                  <div style={{ marginTop: 16, fontSize: 12, color: "var(--ink-dim)" }}>挑戦すると、{st.slot.label}（{slotRangeLabel(st.slot)}）の1回を使います</div>
+                  <button className="sd-btn pri" style={{ marginTop: 8, padding: "12px 32px", fontSize: 13 }}
+                    onClick={shrineStart}>挑 戦 す る</button>
+                </>
+              ) : (
+                <div style={{ marginTop: 14, fontSize: 13, color: "var(--amber)", lineHeight: 1.8 }}>
+                  {st.slot.label}の分は受け取り済みです。<br />次は{st.next.label}の{slotHourLabel(st.next.from)}から挑戦できます。
+                </div>
+              )}
+            </div>
+          )}
+
+          {sh.phase === "encounter" && (
+            <div style={panel}>
+              <div style={{ ...glow(88), animation: "sdFade 1.6s ease-in-out infinite alternate" }}>
+                <Sparkles size={46} color="var(--amber)" strokeWidth={1.5} />
+              </div>
+              <div style={{ fontSize: 12.5, color: "var(--amber)", letterSpacing: ".1em", marginBottom: 8 }}>灯り海月</div>
+              {/* 光 — ターンが進むほど消えていく */}
+              <div style={{ display: "flex", gap: 4, justifyContent: "center", maxWidth: 140, margin: "0 auto" }}>
+                {[1, 2, 3].map((i) => {
+                  const lit = i <= Math.max(0, SHRINE_TURNS - turn + 1);
+                  return (
+                    <div key={i} style={{ flex: 1, height: 8, borderRadius: 4, transition: "background .4s ease",
+                      background: lit ? "rgba(255,210,127,.75)" : "rgba(255,255,255,.1)",
+                      boxShadow: lit ? "0 0 6px rgba(255,210,127,.4)" : "none" }} />
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--ink-dim)", letterSpacing: ".1em", marginTop: 4 }}>光</div>
+              <div style={{ marginTop: 12, fontSize: 13, lineHeight: 1.9, color: "var(--ink-dim)", minHeight: 46 }}>
+                {turn === 1 && <>灯り海月が、珊瑚の枝のあいだを<br />ゆっくり漂っていく。</>}
+                {turn === 2 && <>潮の流れに合わせて、そっと網を寄せる。<br />光の粒が指先をかすめた。</>}
+                {turn >= 3 && <>いま――。<br />ほどける光ごと、網ですくい上げる。</>}
+              </div>
+              <button className="sd-btn pri" style={{ marginTop: 10, padding: "12px 32px", fontSize: 13 }}
+                onClick={shrineApproach}>
+                {turn >= SHRINE_TURNS ? "す く い 上 げ る" : "網 を 寄 せ る"}
+              </button>
+            </div>
+          )}
+
+          {sh.phase === "reward" && (
+            <div style={panel}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 6 }}>
+                <Shell size={20} color="var(--amber)" />
+                <div style={{ fontSize: 15, fontWeight: 700, color: "var(--amber)" }}>潮の真珠 ×{total}</div>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--ink-dim)", marginBottom: 12, lineHeight: 1.7 }}>
+                灯り海月をすくった。{remaining > 0 ? "使いみちを選んでください" : <><br />次は{st.next.label}の{slotHourLabel(st.next.from)}から挑戦できます。</>}
+              </div>
+              {remaining > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <button className="sd-btn" style={{ textAlign: "left", padding: "12px 14px" }} onClick={() => shrineConvert("slot")}>
+                    <div style={{ fontSize: 13 }}>{slotFull ? `強化素材 +${CORE_OVERFLOW_MATERIAL}` : "持出枠 +1"}</div>
+                    <div style={{ fontSize: 11.5, fontWeight: 400, color: "var(--ink-dim)", marginTop: 3 }}>
+                      {slotFull
+                        ? <>持出枠は上限({CARRY_SLOT_MAX}枠)のため、強化素材に変わります。</>
+                        : <>潜航に持ち出せる装備・消耗品が増える。<span style={{ whiteSpace: "nowrap" }}>現在 {meta.carrySlots || 1} 枠。</span></>}
+                    </div>
+                  </button>
+                  <button className="sd-btn" style={{ textAlign: "left", padding: "12px 14px" }} onClick={() => shrineConvert("shard")}>
+                    <div style={{ fontSize: 13 }}>残響片 +1</div>
+                    <div style={{ fontSize: 11.5, fontWeight: 400, color: "var(--ink-dim)", marginTop: 3 }}>
+                      スキルの解放に使う。<span style={{ whiteSpace: "nowrap" }}>現在 {meta.shards || 0} 個。</span>
+                    </div>
+                  </button>
+                  {remaining > 1 && <div style={{ fontSize: 12, color: "var(--ink-dimmer)" }}>あと {remaining} つ選べます</div>}
+                </div>
+              ) : (
+                <button className="sd-btn pri" style={{ width: "100%", padding: 12, fontSize: 13 }} onClick={leave}>祠 を 出 る</button>
+              )}
+              {canAd && (
+                <button className="sd-btn amber" style={{ width: "100%", marginTop: 10, fontSize: 12, opacity: adPending ? .6 : 1 }}
+                  disabled={adPending} onClick={() => requestRewardAd("shrine")}>
+                  {adPending ? "広告を読み込み中…（15秒ほどかかります）" : `広告を見て報酬を2倍にする（本日あと${adLeft}回）`}
+                </button>
+              )}
+              {remaining > 0 && !sh.reward2x && rewardAdFailNote({ marginTop: 8 })}
+            </div>
+          )}
+          {sh.phase !== "encounter" && (
+            <button className="sd-btn sm" onClick={leave}>
+              {sh.phase === "reward" && remaining > 0 ? "あとで受け取る" : "母船へ戻る"}
+            </button>
+          )}
+        </div>
+        {metaOverlays(leave)}
+        <HomeTabBar onHome={leave} />
       </div>
     );
   }
@@ -5278,7 +5698,7 @@ export default function StillDepths() {
           下余白(タブバーぶんの84px)がそのまま残っていたため、ログの下に意味のない
           空白ができていた。タブバーが実際に出ている時(帰還・全滅・エンディング)だけ
           その余白を確保する。 */}
-      <div className={`sd-stage ${["lost", "ending", "return"].includes(g.phase) ? "" : "sd-stage-no-tabbar"}`}>
+      <div className={`sd-stage ${["lost", "ending", "return"].includes(g.phase) ? "" : "sd-stage-no-tabbar"} ${g.crew.length >= 5 ? "crowded" : ""}`}>
         {/* テレメトリ: 左=進捗(見るだけ)/ 中央=海域名・深度(一番見る情報)。
             メイン・強化・スキル・図鑑・設定は下部の固定タブバー(HomeTabBar)に一本化した
             (以前はここにも同じ行き先の小さいアイコンを並べていたが、タブバーが全画面で
@@ -5330,7 +5750,8 @@ export default function StillDepths() {
           {g.phase === "battle" && g.enemies.map((e) => (
             <EnemyCard key={e.id} e={e} scanned={meta.scanned || {}} aiming={g.aiming}
               hitId={g.hitId} floats={g.floats} cinema={!!bossE && e.boss} compact={compactField}
-              onPick={(id) => act(g.pendingSkill, id)} />
+              onPick={(id) => act(g.pendingSkill, id)}
+              onInfo={(id) => setUnitInfo({ kind: "enemy", id })} />
           ))}
 
           {g.phase === "prep" && (() => {
@@ -5644,14 +6065,14 @@ export default function StillDepths() {
             アイテム中心の画面では不要なので隠し、空いた分だけ .sd-field(スクロール領域)を
             広く使えるようにする(flex: 1 1 0 で自動的に伸びる)。 */}
         {(g.phase === "battle" || g.phase === "prep") && (
-          <div className={`sd-crew ${g.allyAim ? "picking" : ""}`} style={{ marginTop: 6 }}>
+          <div className={`sd-crew ${g.allyAim ? "picking" : ""} ${g.crew.length >= 5 ? "dense" : ""}`} style={{ marginTop: 6 }}>
             {g.crew.map((c, i) => (
               <CrewRow key={c ? c.id : `slot${i}`} c={c}
                 active={g.phase === "battle" && i === g.turnIdx && !g.busy}
                 acted={g.phase === "battle" && i < g.turnIdx}
                 pick={!!g.allyAim && !!c && c.hp < c.maxHp}
                 onPick={() => c && pickAlly(c.id)}
-                onInfo={() => c && setSkillTip(CREW_TYPES[c.type].skill)} />
+                onInfo={() => c && setUnitInfo({ kind: "crew", id: c.id })} />
             ))}
           </div>
         )}
@@ -6425,6 +6846,74 @@ export default function StillDepths() {
         );
       })()}
 
+      {/* ── 敵・味方の詳細(タップ) ──
+          2026-12 ユーザー要望: 人数が多いと1画面に全情報を並べきれないため、カードには最小限だけを
+          出し、タップで詳細(HP・攻撃力・バフの効果量と残りターン・状態異常・弱点/耐性・技)を見せる。 */}
+      {unitInfo && (() => {
+        const close = () => setUnitInfo(null);
+        if (unitInfo.kind === "crew") {
+          const c = g.crew.find((x) => x && x.id === unitInfo.id);
+          if (!c) return null;
+          const t = CREW_TYPES[c.type];
+          const rows = [
+            ["職種", `${t.label}(${t.role})`],
+            ["攻撃属性", t.dmg],
+            ["HP", `${c.hp} / ${c.maxHp}${c.down ? "(行動不能)" : ""}`],
+            ["攻撃力", `${crewAtk(c, g)}${c.buffAtk > 0 ? "(バフ込み)" : ""}`],
+            ["防御", `${crewDef(c)}`],
+            ["攻撃力バフ", c.buffAtk > 0 ? `+${Math.round(c.buffAtk * 100)}%・残り${c.buffT || 0}ターン` : "なし"],
+            ...((c.guard > 0 || g.guardTurns > 0) ? [["耐圧殻", `被ダメージ軽減・残り${Math.max(c.guard || 0, g.guardTurns || 0)}ターン`]] : []),
+            ...(c.burning > 0 ? [["燃焼", `残り${c.burning}ターン`]] : []),
+            ...(c.poisoned > 0 ? [["毒", `残り${c.poisoned}ターン`]] : []),
+            ["技", c.down ? "—" : c.cd > 0 ? `あと${c.cd}ターンで使用可` : "使用可"],
+          ];
+          return (
+            <div className="sd-tip" onClick={close}>
+              <div className="sd-tip-body" onClick={(e) => e.stopPropagation()}>
+                <div className="sd-tip-name" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <Icon assetId={c.asset} size={40} color={rarityOf(c.rarity).color} />{c.name}
+                </div>
+                {rows.map(([k, v]) => <div key={k} className="sd-uinfo-row"><span>{k}</span><span>{v}</span></div>)}
+                <div className="sd-tip-name" style={{ marginTop: 12 }}>{t.skill.name}</div>
+                <div className="sd-tip-desc">{t.skill.desc}</div>
+                <div className="sd-tip-tag">[{t.skill.tag}]</div>
+                <div className="sd-tip-close" onClick={close}>タップで閉じる</div>
+              </div>
+            </div>
+          );
+        }
+        const e = g.enemies.find((x) => x.id === unitInfo.id);
+        if (!e) return null;
+        const known = (meta.scanned || {})[e.bookId] || { w: [], r: [] };
+        const shown = e.scanned || e.exposed > 0 ? { w: e.weak, r: e.resist } : known;
+        const unknown = [...e.weak, ...e.resist].some((x) => !shown.w?.includes(x) && !shown.r?.includes(x));
+        const rows = [
+          ["HP", `${e.hp} / ${e.maxHp}`],
+          ["攻撃力", `${e.atk}`],
+          ["装甲", `${e.def}`],
+          ["弱点", e.veiled ? "?(擬態中)" : (shown.w || []).join("・") || (unknown ? "?" : "なし")],
+          ["耐性", e.veiled ? "?(擬態中)" : (shown.r || []).join("・") || (unknown ? "?" : "なし")],
+          ...(unknown && !e.veiled ? [["未判明", "観測士の全域走査、または弱点属性の攻撃で判明"]] : []),
+          ...(e.exposed > 0 ? [["露出", `被ダメージ+25%・残り${e.exposed}ターン`]] : []),
+          ...(e.burning > 0 ? [["燃焼", `残り${e.burning}ターン`]] : []),
+          ...(e.paralyzed > 0 ? [["麻痺", `残り${e.paralyzed}ターン`]] : []),
+          ...(e.paralyzeImmune > 0 ? [["麻痺耐性", `残り${e.paralyzeImmune}ターン`]] : []),
+          ...(e.anomaly ? [["離脱", `あと${e.fleeIn}ターンで離脱`]] : []),
+        ];
+        return (
+          <div className="sd-tip" onClick={close}>
+            <div className="sd-tip-body" onClick={(ev) => ev.stopPropagation()}>
+              <div className="sd-tip-name" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Icon assetId={e.asset} size={40} color={e.anomaly || e.boss ? "var(--amber)" : "var(--cyan)"} />
+                {e.anomaly ? "異常個体" : e.name}
+              </div>
+              {rows.map(([k, v]) => <div key={k} className="sd-uinfo-row"><span>{k}</span><span>{v}</span></div>)}
+              <div className="sd-tip-close" onClick={close}>タップで閉じる</div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ── スキルツールチップ(長押し) ── */}
       {skillTip && (
         // onTouchStart で閉じると、閉じた直後に発生する合成 click イベントが
@@ -6611,9 +7100,11 @@ export default function StillDepths() {
               {g.full && (
                 <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, bagOpen: true, bagTabHint: "items" }))}>収納を整理する</button>
               )}
-              <button className="sd-btn pri" onClick={() => { showInterstitial("zoneClear"); takeAllGo(); }}>さらに深くへ ↓</button>
+              {/* 2026-12: ボス撃破(海域突破)後の全画面広告は廃止(視聴メリットが無く、
+                  プレイヤーの不満が大きいため)。 */}
+              <button className="sd-btn pri" onClick={takeAllGo}>さらに深くへ ↓</button>
               {g.full && (
-                <button className="sd-btn sm" onClick={() => { showInterstitial("zoneClear"); leaveNow(); }}>置いて進む</button>
+                <button className="sd-btn sm" onClick={leaveNow}>置いて進む</button>
               )}
             </div>
           </div>
@@ -7280,6 +7771,38 @@ const DEVELOPER_URL = "https://apps.apple.com/developer/eiki-ogawa/id1701253076"
 // たびに「新しいコンポーネント型」とみなされて毎回アンマウント/再マウントされてしまい
 // (スライダーの参照が毎回作り直される)、片方のスライダーを操作した直後にもう片方を
 // 操作しても反応しないという不具合になる。モジュールスコープに出して型を安定させる。
+// ほかのアプリの札。タップすると App Store のページを開く(どのアプリを開いたかを計測に送る)
+function OtherAppCard({ app, bridge }) {
+  const open = () => {
+    bridge("progress", { event: "other_app_open", app: app.slug, from: "settings" });
+    bridge("openURL", appStoreUrlOf(app));
+  };
+  const wide = app.shotShape === "wide";
+  return (
+    <button type="button" className="sd-other-app" data-app={app.slug} onClick={open}
+      style={{ display: "block", width: "100%", textAlign: "left", padding: 12, borderRadius: 10, cursor: "pointer",
+        background: "rgba(79,214,232,.05)", border: "1px solid rgba(79,214,232,.22)", color: "var(--ink)", font: "inherit" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <img src={app.icon} alt="" width={44} height={44} style={{ borderRadius: 10, flexShrink: 0 }} />
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>{app.name}</div>
+          <div style={{ fontSize: 11, color: "var(--ink-dim)" }}>{app.genre}</div>
+        </div>
+      </div>
+      <div style={{ fontSize: 12.5, color: "var(--amber)", margin: "10px 0 6px", fontWeight: 700 }}>{app.catch}</div>
+      <div style={{ display: wide ? "block" : "flex", gap: 10, alignItems: "flex-start" }}>
+        <div className="sd-other-points" style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>
+          {app.points.map((t) => <span key={t} style={{ fontSize: 12, lineHeight: 1.6, color: "var(--ink-dim)" }}>・{t}</span>)}
+        </div>
+        <img src={app.shot} alt="" style={wide ? { display: "block", width: "100%", borderRadius: 6, marginTop: 8 } : { width: 78, borderRadius: 6, flexShrink: 0 }} />
+      </div>
+      <div style={{ marginTop: 10, textAlign: "center", fontSize: 12.5, color: "var(--cyan)", border: "1px solid rgba(79,214,232,.4)", borderRadius: 6, padding: "7px 0" }}>
+        App Store で見る
+      </div>
+    </button>
+  );
+}
+
 function VolumeRow({ label, value, onChange }) {
   return (
     <div style={{ marginBottom: 12 }}>
@@ -7386,6 +7909,13 @@ function SettingsOverlay({ meta, setMeta, tabBar }) {
             </div>
           </>
         )}
+        <div className="sd-other-apps" style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 12, color: "var(--ink-dim)", marginBottom: 4 }}>ほかのアプリ</div>
+          <div style={{ fontSize: 11.5, color: "var(--ink-dimmer)", marginBottom: 8 }}>同じ開発者のゲームです。タップすると App Store が開きます。</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {OTHER_APPS.map((app) => <OtherAppCard key={app.slug} app={app} bridge={bridge} />)}
+          </div>
+        </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <button className="sd-btn sm" onClick={() => bridge("requestReview")}>このアプリを評価する</button>
           <button className="sd-btn sm" onClick={() => bridge("privacy", { action: "policy" })}>プライバシーポリシー</button>
@@ -7475,6 +8005,7 @@ function HelpOverlay({ tabBar }) {
                 <div>・生存しているクルーが上から順に1体ずつ行動します。「攻撃」(通常攻撃)か「技」(スキル、使うとクールダウンに入る)のどちらかを選んでください。</div>
                 <div>・自分(クルー全員)が1巡行動すると、必ず敵の番が1巡返ってきます。この繰り返しを「ターン」として数えます。</div>
                 <div>・敵を全員倒せば勝利。逆に隊員全員が戦闘不能になると、その回の潜航は全滅で終わります。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>敵や味方のカードをタップ</b>すると、HP・攻撃力・弱点/耐性・バフの効果量と残りターン・状態異常・技の説明をまとめて確認できます(技を選んで照準中のときは、敵のタップは攻撃対象の選択になります)。</div>
               </div>
             </HelpSection>
             <HelpSection title="属性の相性(弱点・耐性)">
@@ -7498,6 +8029,7 @@ function HelpOverlay({ tabBar }) {
                 <div>・<b style={{ color: "var(--ink)" }}>麻痺</b>: その間、行動できません。麻痺が解けた直後の数ターンは麻痺耐性が付き、連続では麻痺しません。</div>
                 <div>・<b style={{ color: "var(--ink)" }}>燃焼・毒</b>: 毎ターン継続ダメージを受けます。</div>
                 <div>・<b style={{ color: "var(--ink)" }}>ガード</b>: 一部の技・遺物で被ダメージが一時的に下がります。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>攻撃力バフの重ねがけ</b>: 人魚の祝福・共鳴者の深層共鳴の攻撃力上昇は、同時に受けても<b style={{ color: "var(--ink)" }}>足し算されません</b>。効果量(%)と残りターンをそれぞれ比べ、<b style={{ color: "var(--ink)" }}>高いほう・長いほうが残ります</b>(例: 祝福+25%・残り6ターン中に深層共鳴+30%・3ターンを受けると、+30%・残り6ターン)。弱いバフを後から受けても、今のバフが弱まることはありません。例外として遺物「乗員通信網」だけは、仲間が倒れるたびに+20%ずつ上乗せされます(上限+60%)。</div>
                 <div>・敵カードのタグに、現在付いている状態異常が表示されます。</div>
               </div>
             </HelpSection>
@@ -7590,7 +8122,14 @@ function HelpOverlay({ tabBar }) {
               <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div>・<b style={{ color: "var(--ink)" }}>復活</b>: 全滅直後の「復活オファー」画面で広告を見ると、隊を全快状態で復活させて戦闘を続けられます。</div>
                 <div>・<b style={{ color: "var(--ink)" }}>物資を2倍</b>: 戦闘勝利後の戦利品に残響片(記憶結晶。異常個体の捕獲・まれに通常の戦闘・各海域の主を初めて倒した時に手に入る)や異層コアが含まれていると、検出のポップアップが出ます。広告を見ると、追加の戦利品がもう1セット手に入ります。海域を突破した時(ボス撃破)も、主の戦利品(装備・遺物)をもう1セットもらえます。</div>
-                <div>・復活・2倍物資はそれぞれ独立して1日分の回数制限があります(復活6回・2倍物資5回)。回数は日付が変わるとリセットされます。</div>
+                <div>・<b style={{ color: "var(--ink)" }}>祠の報酬を2倍</b>: 珊瑚の祠で灯り海月をすくったあと、広告を見ると潮の真珠がもう1つもらえます。</div>
+                <div>・復活・2倍物資はそれぞれ独立して1日分の回数制限があります(復活6回・2倍物資5回)。祠の報酬2倍は、2倍物資と同じ5回の中から使います。回数は日付が変わるとリセットされます。</div>
+              </div>
+            </HelpSection>
+            <HelpSection title="珊瑚の祠">
+              <div className="sd-sub" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div>・メイン画面の「珊瑚の祠」には、朝(5:00〜11:00)・昼(11:00〜17:00)・夜(17:00〜翌5:00)に1回ずつ挑戦できます(日本時間)。潜航の途中でも入れます。</div>
+                <div>・灯り海月をすくうと<b style={{ color: "var(--ink)" }}>潮の真珠</b>が1つもらえ、<b style={{ color: "var(--ink)" }}>持出枠+1</b>か<b style={{ color: "var(--ink)" }}>残響片+1</b>に変えられます。持出枠が上限({CARRY_SLOT_MAX}枠)のときは、持出枠の代わりに強化素材+{CORE_OVERFLOW_MATERIAL}になります。</div>
               </div>
             </HelpSection>
             <HelpSection title="船内ストレージとチェックポイント">
@@ -7598,7 +8137,7 @@ function HelpOverlay({ tabBar }) {
                 <div>・帰還・全滅で持ち帰った物は、種類を問わず<b style={{ color: "var(--ink)" }}>船内ストレージ</b>(下部タブ「倉庫」、既定50点)へまとめて入ります。上限はスキルツリー「船倉拡張」でさらに広げられます。</div>
                 <div>・潜航を始める時は、出航編成画面でストレージの中身(装備・消耗品)をタップして今回持ち出す物を選べます(<b style={{ color: "var(--ink)" }}>決まった枠数</b>まで。「ストレージ持出枠」の数)。何も選び直さなければ、スコアの高い物から自動で選ばれた推奨の組み合わせのまま出航します。選ばれなかった残りはそのままストレージに残り、次の機会に持ち出せます。</div>
                 <div>・<b style={{ color: "var(--ink)" }}>遺物はここに含まれません</b>。遺物は毎回の潜航で見つけた物をその場で装着する一回限りの力で、持ち帰る(帰還・全滅が確定する)と自動で<b style={{ color: "var(--ink)" }}>強化素材</b>(下部タブ「鍛冶」で装備を永久強化する数値)に変わります。倉庫に遺物そのものが並ぶことはありません。</div>
-                <div>・持出枠(装備・消耗品側)は<b style={{ color: "var(--ink)" }}>異層コア</b>(異常個体からのみ入手)を拾った時だけ永続的に+1されます(コアで増やせるのは{CARRY_SLOT_MAX}枠まで。上限後のコアは強化素材+{CORE_OVERFLOW_MATERIAL}に変わります)。ボスを倒すだけでは増えません。</div>
+                <div>・持出枠(装備・消耗品側)は<b style={{ color: "var(--ink)" }}>異層コア</b>(異常個体からのみ入手)を拾った時か、珊瑚の祠の報酬で選んだ時だけ永続的に+1されます({CARRY_SLOT_MAX}枠まで。上限後のコアは強化素材+{CORE_OVERFLOW_MATERIAL}に変わります)。ボスを倒すだけでは増えません。</div>
                 <div>・海域の主(ボス)を初めて倒すと、その海域がチェックポイントになります。以後、帰還・全滅のどちらで中断しても、次はそのチェックポイントから再開できます。</div>
                 <div>・船の中(タイトル・帰還後)では、下部タブからいつでも「鍛冶」「倉庫」「スキル」「図鑑」「設定」を開けます。潜航中もタブは常に固定表示されているので、深く潜る前にいつでも準備を整え直せます。</div>
               </div>
@@ -7684,16 +8223,20 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
   const material = meta?.forgeMaterial || 0;
   // 強化素材(遺物が帰還時に変換された数値)を、通常のアイテム燃料と同じ一覧・同じ
   // 選択操作で扱えるよう、疑似アイテムとして fuels の先頭に混ぜる。選ぶとその時点の
-  // 手持ち全部をまとめて1回の適用に投入する(数量を細かく指定する手間を避けるため)。
+  // 最大Lvまでに必要な分だけを1回の適用に投入する(余りは残る。simulateForge の pool 参照)。
   const materialPseudo = material > 0
-    ? { id: FORGE_MATERIAL_ID, kind: "material", name: "強化素材", asset: "shard", rarity: "std", desc: `手持ち ${material} 個。選ぶと手持ち全部をまとめて使います。` }
+    ? { id: FORGE_MATERIAL_ID, kind: "material", name: "強化素材", asset: "shard", rarity: "std", desc: `手持ち ${material} 個。選ぶと、最大Lvまでに必要な分だけを使います(余りは残ります)。` }
     : null;
   const fuels = [...(materialPseudo ? [materialPseudo] : []), ...carried.filter(isForgeFuel)];
   const gearList = carried.filter((x) => x.kind === "gear")
     .sort((a, b) => (b.forgeLv || 0) - (a.forgeLv || 0) || rarityIdx(b.rarity) - rarityIdx(a.rarity));
   const selGear = gearList.find((g) => g.id === selGearId) || null;
   const selMaxed = (selGear?.forgeLv || 0) >= FORGE_LV_MAX;
-  const fuelUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? material : rarityIdx(fuel.rarity) + 1;
+  const fuelUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID
+    ? Math.min(material, selGear ? forgeUnitsToMax(selGear.forgeLv || 0, selGear.forgeProgress || 0) : material)
+    : rarityIdx(fuel.rarity) + 1;
+  // シミュレーション用: 強化素材は「必要な分だけ使うプール」として渡す
+  const fuelSimUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? { pool: material } : rarityIdx(fuel.rarity) + 1;
   // 選択順を保ったまま、まだ実在する素材だけに絞る(連打等で消えた物を弾く)
   const selectedFuels = selFuelIds.map((id) => fuels.find((f) => f.id === id)).filter(Boolean);
 
@@ -7703,7 +8246,7 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
   // プレビュー: 実際の適用(forgeGear)と全く同じ simulateForge を通すことで、
   // 「見えている結果」と「実際に適用される結果」が必ず一致するようにする。
   const preview = selGear && !selMaxed && selectedFuels.length > 0
-    ? simulateForge(selGear.forgeLv || 0, selGear.forgeProgress || 0, selectedFuels.map(fuelUnit))
+    ? simulateForge(selGear.forgeLv || 0, selGear.forgeProgress || 0, selectedFuels.map(fuelSimUnit))
     : null;
   const unusedCount = preview ? selectedFuels.length - preview.consumedCount : 0;
 

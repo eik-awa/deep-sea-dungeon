@@ -95,6 +95,11 @@ final class RewardedAdController: NSObject {
     private var didReportKilledDuringShow = false
 
     private var onResult: ((RewardAdResult) -> Void)?
+    /// 広告の表示を始めた瞬間に1回だけ呼ぶ(JS 側の「読み込み待ち」見張り番を止めるため)。
+    /// これが無いと、JS の見張り番(読み込み待ちの上限)が広告の再生時間まで数えてしまい、
+    /// 30秒広告を最後まで見ている最中に「読み込めませんでした」で打ち切られ、
+    /// 後から届いた rewarded が無視されて報酬が一度も付かない、という実バグになっていた。
+    private var onShowStart: (() -> Void)?
     /// show() がロード完了前に呼ばれた場合に保持する待機中コールバック。
     private var pendingCompletion: ((RewardAdResult) -> Void)?
 
@@ -269,8 +274,9 @@ final class RewardedAdController: NSObject {
     /// 表示する(再試行の待ち時間中でも、ボタン押下ではすぐにロードする)。
     /// デバッグ端末(DebugDeviceConfig.isDebugDevice)では本番広告を消費せず、
     /// 数秒待って自動的に成功するだけの簡易テスト広告を表示する。
-    func show(completion: @escaping (RewardAdResult) -> Void) {
+    func show(onShowStart: (() -> Void)? = nil, completion: @escaping (RewardAdResult) -> Void) {
         if DebugDeviceConfig.isDebugDevice {
+            onShowStart?()
             showDebugTestAd(completion: completion)
             return
         }
@@ -281,6 +287,7 @@ final class RewardedAdController: NSObject {
         }
         // 前の show() 依頼がまだ待機中なら、打ち切って新しい依頼に差し替える(二重依頼の防止)。
         completePending(.dismissed)
+        self.onShowStart = onShowStart
         guard let vc = UIApplication.shared.ddTopViewController else {
             completion(.unavailable)
             return
@@ -312,6 +319,7 @@ final class RewardedAdController: NSObject {
     private func completePending(_ result: RewardAdResult) {
         guard let cb = pendingCompletion else { return }
         pendingCompletion = nil
+        onShowStart = nil
         pendingRequestID = nil
         pendingRequestDeadline = nil
         cb(result)
@@ -359,6 +367,9 @@ final class RewardedAdController: NSObject {
         showingGeneration = adGeneration
         showStartedAt = Date()
         pendingRewardGranted = false
+        let started = onShowStart
+        onShowStart = nil
+        started?()
         UserDefaults.standard.set("unknown", forKey: Self.showingNetworkKey)
         ad.showAd(viewController: vc, placementName: nil)
     }

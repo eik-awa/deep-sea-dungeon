@@ -102,8 +102,13 @@ final class GameBridge: NSObject, WKScriptMessageHandler {
                   (dict["action"] as? String) == "show" else { return }
             let context = (dict["context"] as? String) ?? "reward"
             InterstitialAdController.shared.noteRewardAdShown()
-            RewardedAdController.shared.show { result in
-                DispatchQueue.main.async { [weak self] in
+            RewardedAdController.shared.show(onShowStart: { [weak self] in
+                DispatchQueue.main.async {
+                    let js = "window.__onRewardAdShowing__ && window.__onRewardAdShowing__('\(context)')"
+                    self?.webView?.evaluateJavaScript(js)
+                }
+            }) { [weak self] result in
+                DispatchQueue.main.async {
                     let js = "window.__onRewardAdResult__ && window.__onRewardAdResult__('\(context)', '\(result.rawValue)')"
                     self?.webView?.evaluateJavaScript(js)
                 }

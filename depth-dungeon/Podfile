@@ -6,3 +6,13 @@ target 'depth-dungeon' do
   # GDPR / CCPA 同意 CMP。LevelPlay / Firebase は SwiftPM で追加する。
   pod 'InMobiCMP'
 end
+
+# Pods の各ターゲットの対応 OS をアプリに合わせる。
+# InMobiCMP の podspec は iOS 12.0 のままで、今の Xcode(15.0 以上のみ)ではビルドできないため。
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'
+    end
+  end
+end
