@@ -108,6 +108,11 @@ final class GameBridge: NSObject, WKScriptMessageHandler {
                     self?.webView?.evaluateJavaScript(js)
                 }
             }) { [weak self] result in
+                // 広告SDKが「視聴完了」を返した回数。ゲーム側の reward_granted と突き合わせ、
+                // 視聴完了したのに報酬が渡っていない(2026-12 の実バグ)ことをレポートで検知する。
+                if result == .rewarded {
+                    Analytics.logEvent("reward_ad_completed", parameters: ["context": context])
+                }
                 DispatchQueue.main.async {
                     let js = "window.__onRewardAdResult__ && window.__onRewardAdResult__('\(context)', '\(result.rawValue)')"
                     self?.webView?.evaluateJavaScript(js)

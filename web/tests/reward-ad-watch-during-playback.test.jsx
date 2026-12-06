@@ -48,3 +48,32 @@ describe("報酬広告: 再生中に見張り番で打ち切らない", () => {
     expect(container.textContent).not.toContain("広告を読み込めませんでした");
   });
 });
+
+// 計測(2026-12): 視聴完了が届いたとき、報酬を渡せたら reward_granted、渡せなかったら
+// reward_lost を送る。ネイティブの reward_ad_completed との差をレポートで見て検知する。
+describe("報酬広告の計測", () => {
+  const capture = () => {
+    const sent = [];
+    window.webkit = { messageHandlers: { progress: { postMessage: (b) => sent.push(b) } } };
+    return sent;
+  };
+  it("報酬を渡せたら reward_granted を送る", async () => {
+    const sent = capture();
+    const game = baseGame({ phase: "spoils", eventDone: true, crew: [makeCrewFixture()], enemies: [], drops: [shardDrop], rewardAdPending: "double" });
+    await renderGame({ game });
+    window.__onRewardAdResult__("double", "rewarded");
+    await flush(200);
+    delete window.webkit;
+    expect(sent.some((e) => e.event === "reward_granted" && e.context === "double")).toBe(true);
+    expect(sent.some((e) => e.event === "reward_lost")).toBe(false);
+  });
+  it("要求していない視聴完了は reward_lost(not_pending)を送る", async () => {
+    const sent = capture();
+    const game = baseGame({ phase: "spoils", eventDone: true, crew: [makeCrewFixture()], enemies: [], drops: [shardDrop] });
+    await renderGame({ game });
+    window.__onRewardAdResult__("double", "rewarded");
+    await flush(200);
+    delete window.webkit;
+    expect(sent.some((e) => e.event === "reward_lost" && e.reason === "not_pending")).toBe(true);
+  });
+});

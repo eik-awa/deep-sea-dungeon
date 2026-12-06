@@ -3413,9 +3413,13 @@ export default function StillDepths() {
       // (祠を出たあとで結果が届いても、受け取りが残っていれば2倍にする)。
       if (context === "shrine" && r === "rewarded") {
         const s = gRef.current;
-        if (s.rewardAdPending !== "shrine" && s.rewardAdLateCtx !== "shrine") return; // 二重発火
+        if (s.rewardAdPending !== "shrine" && s.rewardAdLateCtx !== "shrine") {
+          native("progress", { event: "reward_lost", context, reason: "not_pending" });
+          return; // 二重発火
+        }
         const rw = metaRef.current?.shrineReward;
         const ok = !!rw && !rw.reward2x;
+        native("progress", ok ? { event: "reward_granted", context } : { event: "reward_lost", context, reason: "already_claimed" });
         const ns = { ...s, rewardAdPending: null, rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null,
           shrine: ok && s.screen === "shrine" && s.shrine ? { ...s.shrine, reward2x: true } : s.shrine };
         setG(ns); gRef.current = ns;
@@ -3437,6 +3441,7 @@ export default function StillDepths() {
       // ネイティブ側が結果コールバックを二重発火しても g 側・meta 側とも1回しか消費されないようにする。
       // (「まだ保留中か」を gRef 等で同期的に読んでから別に setMeta するのは非原子的で危険)
       let applied = false;
+      let effect = "none"; // 効果を実際に適用できたか(計測用)
       setG((s0) => {
         // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
         // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
@@ -3449,6 +3454,7 @@ export default function StillDepths() {
         // 上書きできてしまう(死亡確定→広告視聴、という組み合わせ技になる)。
         // 広告自体は視聴済みなので回数は消費するが(applied=trueのまま)、効果は適用しない。
         if (context === "revive" && s.phase === "reviveOffer") {
+          effect = "granted";
           const crew = s.crew.map((c) => c ? {
             ...c, down: false, burning: 0, poisoned: 0,
             hp: c.down ? Math.round(c.maxHp * 0.6) : Math.min(c.maxHp, Math.round(c.maxHp * 0.8)),
@@ -3457,6 +3463,7 @@ export default function StillDepths() {
             crew, turnIdx: firstActive(crew, -1) }, "観測機を再起動。隊が息を吹き返した!", true);
         }
         if (context === "double" && s.phase === "spoils") {
+          effect = "granted";
           // 追加の1セットは振り直しだが、残響片(記憶結晶)の数だけは元の戦利品と必ず同じにする
           // (「残響片を検出→広告で2倍」と案内しているのに、振り直しで残響片が出ないのを防ぐ)。
           const shardCount = s.drops.filter((d) => d.itemId === "shard").length;
@@ -3471,13 +3478,19 @@ export default function StillDepths() {
         // 以前は2倍物資の案内が戦利品画面(spoils)にしか無く、ボス撃破では一度も出ていなかった。
         // 主の記憶結晶は各海域で1つだけ(重複させない)ので、追加分には含めない。
         if (context === "double" && s.phase === "zoneClear" && !s.doubleClaimed) {
+          effect = "granted";
           const extra = rollDrops(s.enemies.filter((e) => e.hp <= 0 && !e.fled), s.depth, s, { noBossShard: true });
           return pushLog({ ...s, rewardAdPending: null, doubleClaimed: true, drops: [...s.drops, ...extra] },
             "広告視聴で、主の戦利品(装備・遺物)がもう一度浮上した。", true);
         }
         return { ...s, rewardAdPending: null };
       });
-      if (!applied) return; // 既に処理済み(二重発火)なら meta 側の消費もスキップする
+      // 視聴完了(rewarded)が届いたのに報酬を渡せなかった場合は reward_lost を送り、
+      // ネイティブの reward_ad_completed との差としてレポートで検知できるようにする。
+      if (!applied) { native("progress", { event: "reward_lost", context, reason: "not_pending" }); return; }
+      native("progress", effect === "granted"
+        ? { event: "reward_granted", context }
+        : { event: "reward_lost", context, reason: "screen_changed" });
       setMeta((prev) => {
         const m = consumeRewardAdUse(prev, context);
         const m2 = context === "revive" ? { ...m, reviveUsedThisRun: true } : m;
