@@ -77,3 +77,31 @@ describe("報酬広告の計測", () => {
     expect(sent.some((e) => e.event === "reward_lost" && e.reason === "not_pending")).toBe(true);
   });
 });
+
+// 回帰テスト(2026-12 計測で発覚): ネイティブからの呼び出しでは React が setG の updater を
+// 次の描画まで遅らせるため、updater の中で立てた「適用した」印を直後に読むと常に未適用に見え、
+// 報酬は付くのに reward_lost(not_pending)が送られ、広告回数の消費も飛ばされていた。
+// 別の更新が溜まった状態(表示開始の合図の直後)で視聴完了が届いても、正しく判定されること。
+describe("報酬広告: 他の更新が溜まっている間に視聴完了が届いても判定を誤らない", () => {
+  const capture = () => {
+    const sent = [];
+    window.webkit = { messageHandlers: { progress: { postMessage: (b) => sent.push(b) } } };
+    return sent;
+  };
+  it("表示開始の合図と同じティックで視聴完了が届いても reward_granted を送り、報酬は1回だけ付く", async () => {
+    const sent = capture();
+    const game = baseGame({ phase: "spoils", eventDone: true, crew: [makeCrewFixture()], enemies: [], drops: [shardDrop], rewardAdPending: "double" });
+    await renderGame({ game });
+    window.__onRewardAdShowing__("double"); // updater を1つ溜める
+    window.__onRewardAdResult__("double", "rewarded");
+    window.__onRewardAdResult__("double", "rewarded"); // 二重発火
+    await flush(200);
+    delete window.webkit;
+    expect(sent.filter((e) => e.event === "reward_granted" && e.context === "double").length).toBe(1);
+    expect(sent.filter((e) => e.event === "reward_lost" && e.reason !== "not_pending").length).toBe(0);
+    const g = readGame();
+    expect(g.doubleClaimed).toBe(true);
+    expect(g.drops.filter((d) => d.itemId === "shard").length).toBe(2);
+    expect(g.rewardAdPending).toBe(null);
+  });
+});
