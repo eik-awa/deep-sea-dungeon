@@ -3437,16 +3437,22 @@ export default function StillDepths() {
           : s));
         return;
       }
-      // 成功 — g.rewardAdPending の消費チェックと適用を同じ updater 内で行い、
-      // ネイティブ側が結果コールバックを二重発火しても g 側・meta 側とも1回しか消費されないようにする。
-      // (「まだ保留中か」を gRef 等で同期的に読んでから別に setMeta するのは非原子的で危険)
-      let applied = false;
+      // 成功 — 「まだ保留中か」の判定と適用を、gRef.current(直近の確定状態)を同期的に読んで
+      // その場で行い、gRef も即座に更新する(珊瑚の祠の分岐・連打ガードと同じ作り)。
+      // 以前は setG の updater の中で applied を立てていたが、ネイティブからの呼び出し
+      // (evaluateJavaScript)では React 19 は updater を次の描画まで遅らせることが多く、
+      // 直後の判定では applied が常に false のままだった。効果自体は描画時に付くが、
+      // reward_lost(not_pending)が誤って送られ、広告回数の消費(meta)と revive の計測が飛ばされていた。
+      // 二重発火は、1回目で gRef の rewardAdPending/rewardAdLateCtx が消えるので2回目で弾かれる。
+      // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
+      // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
+      const s0 = gRef.current;
+      if (s0.rewardAdPending !== context && s0.rewardAdLateCtx !== context) {
+        native("progress", { event: "reward_lost", context, reason: "not_pending" });
+        return;
+      }
       let effect = "none"; // 効果を実際に適用できたか(計測用)
-      setG((s0) => {
-        // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
-        // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
-        if (s0.rewardAdPending !== context && s0.rewardAdLateCtx !== context) return s0;
-        applied = true;
+      const ns = (() => {
         const s = { ...s0, rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null };
         // コンテキストの一致だけでなく、まだ結果を適用して意味のある画面にいるかも
         // 確認する。これが無いと、広告の読み込み中に死亡を確定(あきらめる)した後で
@@ -3484,10 +3490,10 @@ export default function StillDepths() {
             "広告視聴で、主の戦利品(装備・遺物)がもう一度浮上した。", true);
         }
         return { ...s, rewardAdPending: null };
-      });
+      })();
+      setG(ns); gRef.current = ns;
       // 視聴完了(rewarded)が届いたのに報酬を渡せなかった場合は reward_lost を送り、
       // ネイティブの reward_ad_completed との差としてレポートで検知できるようにする。
-      if (!applied) { native("progress", { event: "reward_lost", context, reason: "not_pending" }); return; }
       native("progress", effect === "granted"
         ? { event: "reward_granted", context }
         : { event: "reward_lost", context, reason: "screen_changed" });
