@@ -3437,22 +3437,27 @@ export default function StillDepths() {
           : s));
         return;
       }
-      // 成功 — g.rewardAdPending の消費チェックと適用を同じ updater 内で行い、
-      // ネイティブ側が結果コールバックを二重発火しても g 側・meta 側とも1回しか消費されないようにする。
-      // (「まだ保留中か」を gRef 等で同期的に読んでから別に setMeta するのは非原子的で危険)
-      let applied = false;
+      // 成功 — 「まだ保留中か」の判定と適用を gRef.current で同期的に行い、その場で gRef.current も
+      // 最新化する(珊瑚の祠と同じ形)。ネイティブ側が結果コールバックを二重発火しても、2回目は
+      // 保留が消えた gRef.current を見るので、g 側・meta 側とも1回しか消費されない。
+      // 2026-12-12: 以前は setG の updater の中で「渡せた」の印を立て、直後にその印を読んでいた。
+      // React は updater をすぐ実行しないことがある(「表示開始」の更新が待っているときなど)ため、
+      // 報酬は渡るのに reward_lost(not_pending)と送られ、回数も消費されていなかった。
       let effect = "none"; // 効果を実際に適用できたか(計測用)
-      setG((s0) => {
-        // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
-        // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
-        if (s0.rewardAdPending !== context && s0.rewardAdLateCtx !== context) return s0;
-        applied = true;
+      const s0 = gRef.current;
+      // 見張り番で打ち切った後に届いた「視聴完了」も受け付ける(実際に最後まで見ているため)。
+      // 画面がもう適用先でなければ、下の各分岐の phase 判定で効果は付かない(回数だけ消費)。
+      if (s0.rewardAdPending !== context && s0.rewardAdLateCtx !== context) {
+        native("progress", { event: "reward_lost", context, reason: "not_pending" });
+        return;
+      }
+      const ns = (() => {
         const s = { ...s0, rewardAdShowing: false, rewardAdLateCtx: null, rewardAdFailedAt: null, rewardAdFailReason: null };
         // コンテキストの一致だけでなく、まだ結果を適用して意味のある画面にいるかも
         // 確認する。これが無いと、広告の読み込み中に死亡を確定(あきらめる)した後で
         // 結果が遅れて届いた時、死亡画面(phase:"lost")を無料復活(phase:"battle")で
         // 上書きできてしまう(死亡確定→広告視聴、という組み合わせ技になる)。
-        // 広告自体は視聴済みなので回数は消費するが(applied=trueのまま)、効果は適用しない。
+        // 広告自体は視聴済みなので回数は消費するが、効果は適用しない(計測は screen_changed)。
         if (context === "revive" && s.phase === "reviveOffer") {
           effect = "granted";
           const crew = s.crew.map((c) => c ? {
@@ -3484,10 +3489,10 @@ export default function StillDepths() {
             "広告視聴で、主の戦利品(装備・遺物)がもう一度浮上した。", true);
         }
         return { ...s, rewardAdPending: null };
-      });
+      })();
+      setG(ns); gRef.current = ns;
       // 視聴完了(rewarded)が届いたのに報酬を渡せなかった場合は reward_lost を送り、
       // ネイティブの reward_ad_completed との差としてレポートで検知できるようにする。
-      if (!applied) { native("progress", { event: "reward_lost", context, reason: "not_pending" }); return; }
       native("progress", effect === "granted"
         ? { event: "reward_granted", context }
         : { event: "reward_lost", context, reason: "screen_changed" });
@@ -3501,7 +3506,11 @@ export default function StillDepths() {
     };
     // ネイティブが広告の表示を始めた合図。ここから先は広告の再生時間なので、見張り番を止める。
     window.__onRewardAdShowing__ = (context) => {
-      setG((s) => (s.rewardAdPending === context && !s.rewardAdShowing ? { ...s, rewardAdShowing: true } : s));
+      // gRef.current も即座に最新化する(直後に届く視聴完了が古い状態で上書きしないように)。
+      const s = gRef.current;
+      if (s.rewardAdPending !== context || s.rewardAdShowing) return;
+      const ns = { ...s, rewardAdShowing: true };
+      setG(ns); gRef.current = ns;
     };
     window.__onInterstitialClosed__ = () => {};
     return () => { delete window.__onRewardAdResult__; delete window.__onRewardAdShowing__; delete window.__onInterstitialClosed__; };
