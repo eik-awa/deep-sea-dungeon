@@ -550,6 +550,9 @@ const zoneOf = (d) => Math.min(9, Math.floor((d - 1) / 10));
 const layerOf = (d) => ((d - 1) % 10) + 1;
 const depthLabel = (d) => `${zoneOf(d) + 1}-${layerOf(d)}`;
 const depthMeters = (d) => Math.round(d * 100);
+// 計測のイベント名に入れる深さ。週次の集計はイベントの名前ごとに数えるため、深さを名前に含める。
+// 名前が増えすぎないよう、30 までは1つずつ(d7)、それより深いところは海域ごと(z4)にまとめる。
+const wipeDepthTag = (d) => (d <= 30 ? `d${d}` : `z${zoneOf(d) + 1}`);
 
 // ネイティブへ効果音再生を要求(iOS WKWebView ブリッジ。無ければ何もしない)
 function playSE(name) {
@@ -3296,7 +3299,7 @@ export default function StillDepths() {
           if (rewardAdUsesLeft(m, "revive") > 0 && !cleaned.reviveUsed && !m.reviveUsedThisRun) {
             setG({ ...cleaned, phase: "reviveOffer" });
           } else {
-            finalizeLost(cleaned);
+            finalizeLost(cleaned, m.deaths);
           }
         } else {
           // 以前はここで即座に潜航画面へ切り替えて確認プロンプトを重ねていたが、
@@ -4186,7 +4189,9 @@ export default function StillDepths() {
   }
 
   // 全滅を確定して浮上画面へ(復活を使わなかった / 断った場合)
-  function finalizeLost(s0) {
+  // deathsBefore: この全滅の前の喪失回数(初めての全滅かの判定用)。起動直後に呼ぶときは、
+  // 読み込んだ meta がまだ metaRef に届いていないので、呼び出し側が渡す。
+  function finalizeLost(s0, deathsBefore = metaRef.current?.deaths) {
     const s = s0 || gRef.current;
     // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
     // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
@@ -4201,6 +4206,8 @@ export default function StillDepths() {
       return m2;
     });
     native("progress", { event: "party_wipe", depth: s.depth });
+    native("progress", { event: `party_wipe_${wipeDepthTag(s.depth)}` });
+    if (!deathsBefore) native("progress", { event: `first_wipe_${wipeDepthTag(s.depth)}` });
     const dead = { ...s, enemies: s.enemies, crew: s.crew, busy: false };
     // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も
     // 必ず含める(含めないと、死亡確定のたびに既存ストレージが丸ごと消える一括ロストになる)。
