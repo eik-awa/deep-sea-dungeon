@@ -51,6 +51,8 @@ struct depth_dungeonApp: App {
         LPMPrivacySettings.setCOPPA(false)
 
         Task {
+            // まだ答えていない人には、何のための許可かを先に1画面で伝える。
+            await TrackingIntro.shared.presentIfNeeded()
             await ATTrackingManager.requestTrackingAuthorization()
             Analytics.setAnalyticsCollectionEnabled(true)
 
