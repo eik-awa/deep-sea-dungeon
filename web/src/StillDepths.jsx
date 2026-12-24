@@ -5446,6 +5446,7 @@ export default function StillDepths() {
                 朝・昼・夜に1回ずつ挑戦できます。<br />
                 灯り海月をすくうと潮の真珠が1つもらえ、<br />
                 持出枠か残響片に変えられます。
+                {adLeft > 0 && <><br />広告を見ると、真珠が2つになります。</>}
               </div>
               <div className="sd-shrine-table" style={{ marginTop: 14, textAlign: "left", border: "1px solid var(--line)", borderRadius: 8, overflow: "hidden" }}>
                 {shrineTimetable(st).map((x) => {
@@ -5528,6 +5529,19 @@ export default function StillDepths() {
               <div style={{ fontSize: 12, color: "var(--ink-dim)", marginBottom: 12, lineHeight: 1.7 }}>
                 灯り海月をすくった。{remaining > 0 ? "使いみちを選んでください" : <><br />次は{st.next.label}の{slotHourLabel(st.next.from)}から挑戦できます。</>}
               </div>
+              {/* 報酬2倍の広告。先に使いみちを選ぶと(広告は真珠が残っている間だけ出せるので)見る機会が
+                  なくなってしまう。選ぶ前に見える位置に置く(ダンジョンローグの宝樹の祠と同じ並び)。
+                  報酬の量(真珠1つ、広告で2つ)と1日の回数は変えない。広告を見なくても下からそのまま選べる。 */}
+              {canAd && (
+                <button className="sd-btn pri" style={{ width: "100%", padding: "12px 8px", fontSize: 12.5, whiteSpace: "normal", opacity: adPending ? .6 : 1 }}
+                  disabled={adPending} onClick={() => requestRewardAd("shrine")}>
+                  {adPending ? "広告を読み込み中…（15秒ほどかかります）" : `広告を見て報酬を2倍にする（本日あと${adLeft}回）`}
+                </button>
+              )}
+              {remaining > 0 && !sh.reward2x && rewardAdFailNote({ marginTop: 8 })}
+              {canAd && (
+                <div style={{ fontSize: 12, color: "var(--ink-dim)", margin: "14px 0 8px" }}>広告を見ずに、使いみちを選ぶこともできます</div>
+              )}
               {remaining > 0 ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <button className="sd-btn" style={{ textAlign: "left", padding: "12px 14px" }} onClick={() => shrineConvert("slot")}>
@@ -5549,13 +5563,6 @@ export default function StillDepths() {
               ) : (
                 <button className="sd-btn pri" style={{ width: "100%", padding: 12, fontSize: 13 }} onClick={leave}>祠 を 出 る</button>
               )}
-              {canAd && (
-                <button className="sd-btn amber" style={{ width: "100%", marginTop: 10, fontSize: 12, opacity: adPending ? .6 : 1 }}
-                  disabled={adPending} onClick={() => requestRewardAd("shrine")}>
-                  {adPending ? "広告を読み込み中…（15秒ほどかかります）" : `広告を見て報酬を2倍にする（本日あと${adLeft}回）`}
-                </button>
-              )}
-              {remaining > 0 && !sh.reward2x && rewardAdFailNote({ marginTop: 8 })}
             </div>
           )}
           {sh.phase !== "encounter" && (

@@ -147,4 +147,19 @@ describe("珊瑚の祠", () => {
     expect(byExactText(container, "続きから再開")).toBeTruthy();
     expect(readGame().depth).toBe(7);
   });
+
+  it("報酬2倍の広告は、使いみちのボタンより上に出る(選ぶ前に見えるように)", async () => {
+    at("2026-12-02T08:00:00");
+    const { container } = await openShrine({ shards: 0 });
+    expect(container.textContent).toContain("広告を見ると、真珠が2つになります。");
+    await catchJelly(container);
+    const ad = byContainsText(container, "広告を見て報酬を2倍にする", "button");
+    const choice = byContainsText(container, "残響片 +1", "button");
+    expect(ad, "広告のボタンが出ていない").toBeTruthy();
+    expect(ad.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING, "広告のボタンが使いみちより下にある").toBeTruthy();
+    expect(container.textContent).toContain("広告を見ずに、使いみちを選ぶこともできます");
+    // 広告を見なくても、今までどおり1つ受け取れる
+    click(choice); await flush();
+    expect(readMeta().shards).toBe(1);
+  });
 });
