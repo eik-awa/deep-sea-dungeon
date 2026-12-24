@@ -192,6 +192,17 @@ final class GameBridge: NSObject, WKScriptMessageHandler {
                 UIApplication.shared.open(url)
             }
 
+        case "shrineNotify":
+            // 次の祠が開いたら知らせる(ShrineNotifier.swift)。許可の結果を web 側へ返す。
+            guard let body = message.body as? [String: Any] else { return }
+            let webView = message.webView
+            DispatchQueue.main.async {
+                ShrineNotifier.shared.handle(body) { state in
+                    let js = "window.__onShrineNotify__ && window.__onShrineNotify__('\(state)')"
+                    webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+
         default:
             break
         }
@@ -207,7 +218,7 @@ struct GameWebView: UIViewRepresentable {
         config.setURLSchemeHandler(AppSchemeHandler(), forURLScheme: "app")
 
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
-        for name in ["sound", "bgm", "rewardAd", "interstitial", "progress", "settings", "privacy", "requestReview", "openURL"] {
+        for name in ["sound", "bgm", "rewardAd", "interstitial", "progress", "settings", "privacy", "requestReview", "openURL", "shrineNotify"] {
             config.userContentController.add(proxy, name: name)
         }
 

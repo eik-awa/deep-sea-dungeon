@@ -16,6 +16,7 @@ struct depth_dungeonApp: App {
         Analytics.setAnalyticsCollectionEnabled(false)
         try? AVAudioSession.sharedInstance().setCategory(
             .ambient, mode: .default, options: [.mixWithOthers])
+        ShrineNotifier.shared.start()
         print("[DebugBadge] Identifier: \(DebugDeviceConfig.persistentDeviceID)")
     }
 

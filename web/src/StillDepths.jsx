@@ -1499,6 +1499,7 @@ const DEFAULT_META = {
   shrineSlot: null,    // 最後に挑戦した時間帯("2026-12-01#morning")
   shrineSeenMax: 0,    // これまでに見た最大時刻(時計の巻き戻しの見分け)
   shrineReward: null,  // 受け取りが残っている報酬 { converted: [], reward2x }
+  shrineNotify: false, // 次の祠が開いたら通知で知らせるか(祠の画面で自分で入にする)
 };
 // 遺物をストレージの個別アイテムから「強化素材」という1種類の数へ統一したため、旧セーブの
 // meta.carried に残っている遺物アイテムは、そのレア度ぶんの強化素材へ一度だけ変換して除去する。
@@ -1610,6 +1611,40 @@ const shrineSlotAt = (t) => {
 };
 const slotHourLabel = (h) => `${h >= 24 ? "翌" : ""}${h % 24}:00`;
 const slotRangeLabel = (x) => `${slotHourLabel(x.from)}〜${slotHourLabel(x.to)}`;
+// 「次の祠が開いたら知らせる」の時刻(ms)と文面。朝は5時に開くが、早朝に鳴らないよう8時に知らせる。
+const SHRINE_NOTIFY_MORNING_H = 8;
+function nextShrineNotice(t) {
+  const { slot, next } = shrineSlotAt(t);
+  const head = SHRINE_DAY_START_H * 3600_000 - SHRINE_JST_OFFSET; // JST 朝5時 = 祠の1日の始まり
+  const dayStart = Math.floor((t - head) / 86400_000) * 86400_000 + head;
+  const late = next.id === "morning" ? SHRINE_NOTIFY_MORNING_H - next.from : 0;
+  return {
+    at: dayStart + (slot.to - SHRINE_DAY_START_H + late) * 3600_000,
+    when: `${next.label}の${slotHourLabel(next.from + late)}`,
+    text: `${next.label}の祠が開いています。${slotHourLabel(next.to)}まで挑戦できます。`,
+  };
+}
+// 祠の画面の「次の祠が開いたら知らせる」。denied は iOS の設定で通知が許可されていないとき。
+function ShrineNotifyRow({ on, denied, toggle, openSettings }) {
+  return (
+    <div className="sd-shrine-notify" style={{ marginTop: 14, padding: "10px 12px", border: "1px solid var(--line)", borderRadius: 8, textAlign: "left" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <span style={{ fontSize: 13, color: "var(--ink)" }}>次の祠が開いたら知らせる</span>
+        <button className={`sd-btn ${on ? "pri" : ""}`} aria-pressed={on}
+          style={{ padding: "4px 14px", fontSize: 12, minWidth: 48, flexShrink: 0 }} onClick={toggle}>
+          {on ? "ON" : "OFF"}
+        </button>
+      </div>
+      {on && <div style={{ fontSize: 11.5, color: "var(--ink-dim)", marginTop: 4 }}>次は{nextShrineNotice(Date.now()).when}に通知します。</div>}
+      {!on && denied && (
+        <div style={{ fontSize: 11.5, color: "var(--ink-dim)", marginTop: 6, lineHeight: 1.7 }}>
+          iPhone の設定で、このアプリの通知が許可されていません。<br />
+          <button className="sd-btn" style={{ padding: "4px 12px", fontSize: 12, marginTop: 4 }} onClick={openSettings}>設定を開く</button>
+        </div>
+      )}
+    </div>
+  );
+}
 // 今日(朝5時に始まる1日)の時間表。過ぎた時間帯 / いまの時間帯 / これからの時間帯
 function shrineTimetable(st) {
   const cur = SHRINE_SLOTS.indexOf(st.slot);
@@ -5172,6 +5207,38 @@ export default function StillDepths() {
     const m = metaRef.current;
     if (Date.now() > (m.shrineSeenMax || 0)) updateMetaNow(touchShrineSeen);
   }, [g.screen]);
+  /* ---------- 次の祠が開いたら知らせる(ローカル通知。ShrineNotifier.swift) ---------- */
+  // 通知の仕組みが無い環境(ブラウザなど)では、行そのものを出さない。
+  const canShrineNotify = !!window.webkit?.messageHandlers?.shrineNotify;
+  const [shrineNotifyDenied, setShrineNotifyDenied] = useState(false);
+  const postShrineNotify = (action) => {
+    const { at, text } = nextShrineNotice(Date.now());
+    native("shrineNotify", { action, at, text });
+  };
+  // 入にしている人だけ、次に開く時刻で予約し直す(予約は常に1件)。
+  const syncShrineNotify = () => { if (metaRef.current?.shrineNotify) postShrineNotify("sync"); };
+  const toggleShrineNotify = () => {
+    if (!metaRef.current) return;
+    if (metaRef.current.shrineNotify) {
+      updateMetaNow((m) => ({ ...m, shrineNotify: false }));
+      postShrineNotify("off");
+    } else postShrineNotify("on"); // 許可の返事(__onShrineNotify__)が来てから入にする
+  };
+  useEffect(() => {
+    window.__onShrineNotify__ = (state) => {
+      const on = state === "on";
+      setShrineNotifyDenied(!on);
+      if (metaRef.current && !!metaRef.current.shrineNotify !== on) updateMetaNow((m) => ({ ...m, shrineNotify: on }));
+    };
+    const onHide = () => { if (document.hidden) syncShrineNotify(); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => { delete window.__onShrineNotify__; document.removeEventListener("visibilitychange", onHide); };
+  }, []);
+  useEffect(() => { if (meta) syncShrineNotify(); }, [!!meta]); // 起動時(セーブを読み終えたとき)
+  const shrineNotifyRow = canShrineNotify ? (
+    <ShrineNotifyRow on={!!meta?.shrineNotify} denied={shrineNotifyDenied}
+      toggle={toggleShrineNotify} openSettings={() => postShrineNotify("settings")} />
+  ) : null;
   // 祠に入る。受け取りの残っている報酬があれば、その画面から始める。
   const openShrine = () => {
     setOverlay(null);
@@ -5194,6 +5261,7 @@ export default function StillDepths() {
       const slot = shrineSlotAt(Date.now()).slot.id;
       updateMetaNow((m) => ({ ...commitShrineSlot(m), shrineReward: { converted: [], reward2x: false } }));
       native("progress", { event: "shrine_challenge", slot });
+      syncShrineNotify(); // 今の時間帯を使ったので、次に開く時刻で予約し直す
       const ns = { ...s, shrine: { phase: "reward", converted: [], reward2x: false } };
       setG(ns); gRef.current = ns;
     } else {
@@ -5486,6 +5554,7 @@ export default function StillDepths() {
                   {st.slot.label}の分は受け取り済みです。<br />次は{st.next.label}の{slotHourLabel(st.next.from)}から挑戦できます。
                 </div>
               )}
+              {shrineNotifyRow}
             </div>
           )}
 
@@ -5556,6 +5625,7 @@ export default function StillDepths() {
                 </button>
               )}
               {remaining > 0 && !sh.reward2x && rewardAdFailNote({ marginTop: 8 })}
+              {remaining <= 0 && shrineNotifyRow}
             </div>
           )}
           {sh.phase !== "encounter" && (
