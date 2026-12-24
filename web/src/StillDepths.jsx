@@ -4191,7 +4191,14 @@ export default function StillDepths() {
   // 全滅を確定して浮上画面へ(復活を使わなかった / 断った場合)
   // deathsBefore: この全滅の前の喪失回数(初めての全滅かの判定用)。起動直後に呼ぶときは、
   // 読み込んだ meta がまだ metaRef に届いていないので、呼び出し側が渡す。
-  function finalizeLost(s0, deathsBefore = metaRef.current?.deaths) {
+  // opts.declinedRevive: 復活の広告を「あきらめる」で断った直後。広告を断った人に、続けて
+  // 全画面広告を出さない(レビュー「復活してないのに広告はしつこい」への対応)。
+  // 復活の広告の回数を使い切っているなど、復活を聞かずに全滅した場合は今までどおり出す。
+  function finalizeLost(s0, deathsBefore = metaRef.current?.deaths, opts = {}) {
+    // 二重の確定を弾く: すでに浮上画面(lost)なら何もしない。下で gRef.current も浮上画面に
+    // 合わせるので、「あきらめる」を同時に2回押したときの2回目はここで止まる(以前は2回とも通り、
+    // 遺物の強化素材と喪失の回数が2回分入っていた)。
+    if (gRef.current?.phase === "lost") return;
     const s = s0 || gRef.current;
     // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
     // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
@@ -4211,8 +4218,10 @@ export default function StillDepths() {
     const dead = { ...s, enemies: s.enemies, crew: s.crew, busy: false };
     // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も
     // 必ず含める(含めないと、死亡確定のたびに既存ストレージが丸ごと消える一括ロストになる)。
-    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) });
-    showInterstitial("wipe");
+    const lost = { ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) };
+    setG(lost);
+    gRef.current = lost;
+    if (!opts.declinedRevive) showInterstitial("wipe");
   }
 
   /* ---------- 戦利品 ---------- */
@@ -7048,7 +7057,7 @@ export default function StillDepths() {
                   読み込み中に死亡を確定させた後で広告の結果が遅れて届いた時、
                   g.rewardAdPending がまだ"revive"のままなので死亡画面から復活できて
                   しまう(死亡確定→広告視聴で無料復活、という組み合わせ技になる)。 */}
-              <button className="sd-btn sm" disabled={!!g.rewardAdPending} onClick={() => finalizeLost(g)}>あきらめる</button>
+              <button className="sd-btn sm" disabled={!!g.rewardAdPending} onClick={() => finalizeLost(g, undefined, { declinedRevive: true })}>あきらめる</button>
             </div>
             {rewardAdFailNote({ marginTop: 10 })}
           </div>
