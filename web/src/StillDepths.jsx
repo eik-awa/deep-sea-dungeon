@@ -4195,6 +4195,10 @@ export default function StillDepths() {
   // 全画面広告を出さない(レビュー「復活してないのに広告はしつこい」への対応)。
   // 復活の広告の回数を使い切っているなど、復活を聞かずに全滅した場合は今までどおり出す。
   function finalizeLost(s0, deathsBefore = metaRef.current?.deaths, opts = {}) {
+    // 二重の確定を弾く: すでに浮上画面(lost)なら何もしない。下で gRef.current も浮上画面に
+    // 合わせるので、「あきらめる」を同時に2回押したときの2回目はここで止まる(以前は2回とも通り、
+    // 遺物の強化素材と喪失の回数が2回分入っていた)。
+    if (gRef.current?.phase === "lost") return;
     const s = s0 || gRef.current;
     // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
     // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
@@ -4214,7 +4218,9 @@ export default function StillDepths() {
     const dead = { ...s, enemies: s.enemies, crew: s.crew, busy: false };
     // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も
     // 必ず含める(含めないと、死亡確定のたびに既存ストレージが丸ごと消える一括ロストになる)。
-    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) });
+    const lost = { ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) };
+    setG(lost);
+    gRef.current = lost;
     if (!opts.declinedRevive) showInterstitial("wipe");
   }
 
