@@ -25,6 +25,7 @@
 		CAAE6C72E738C9A72789F9A7 /* WebApp in Resources */ = {isa = PBXBuildFile; fileRef = EB0C08F3D86459B35133D5A3 /* WebApp */; };
 		D918AB2879DAD73D341CAD17 /* AudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1C3C5A553708EE62558C45 /* AudioManager.swift */; };
 		DA9D07A24A5F393257B487F1 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C54AE6B2ADD9F831DBB22B00 /* ContentView.swift */; };
+		7D5A1E0C9B3F4A2E8C6D0B11 /* TrackingIntro.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D5A1E0C9B3F4A2E8C6D0B12 /* TrackingIntro.swift */; };
 		DF9BB99E8C4A5602EA307361 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 808C706880C73754941748AC /* GoogleService-Info.plist */; };
 		F3022C220E550B0097E7CCFC /* Pods_depth_dungeon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D65B0CFA0A34FE58D1938CE7 /* Pods_depth_dungeon.framework */; };
 /* End PBXBuildFile section */
@@ -45,6 +46,7 @@
 		B71EB495E305E9414A502E7E /* depth_dungeonApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = depth_dungeonApp.swift; sourceTree = "<group>"; };
 		C1FA72AD7ABFBD312E15FCDC /* AdBannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdBannerView.swift; sourceTree = "<group>"; };
 		C54AE6B2ADD9F831DBB22B00 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		7D5A1E0C9B3F4A2E8C6D0B12 /* TrackingIntro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackingIntro.swift; sourceTree = "<group>"; };
 		D65B0CFA0A34FE58D1938CE7 /* Pods_depth_dungeon.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_depth_dungeon.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		E1467BE1397476BDA4E2A2B8 /* Attack.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = Attack.mp3; sourceTree = "<group>"; };
 		EB0C08F3D86459B35133D5A3 /* WebApp */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WebApp; path = "depth-dungeon/WebApp"; sourceTree = SOURCE_ROOT; };
@@ -114,6 +116,7 @@
 				6A8018FE74B77A8A19C0CC66 /* Below_the_Glass.m4a */,
 				2BCED43FF1D9E9F7FC9743B8 /* ConsentManager.swift */,
 				C54AE6B2ADD9F831DBB22B00 /* ContentView.swift */,
+				7D5A1E0C9B3F4A2E8C6D0B12 /* TrackingIntro.swift */,
 				125465EA0BD8A15925342FFF /* DebugDeviceConfig.swift */,
 				B71EB495E305E9414A502E7E /* depth_dungeonApp.swift */,
 				F3D70664B22AE96F07BF4EB8 /* GameWebView.swift */,
@@ -261,6 +264,7 @@
 				D918AB2879DAD73D341CAD17 /* AudioManager.swift in Sources */,
 				1155A2D4261401EA6EB6E40D /* ConsentManager.swift in Sources */,
 				DA9D07A24A5F393257B487F1 /* ContentView.swift in Sources */,
+				7D5A1E0C9B3F4A2E8C6D0B11 /* TrackingIntro.swift in Sources */,
 				5E2B13A1F87C3D36F76DAF05 /* DebugDeviceConfig.swift in Sources */,
 				3C6402353773C5BA4F998902 /* GameWebView.swift in Sources */,
 				A4CE38BCE672EC78EBAD54D5 /* InterstitialAdController.swift in Sources */,
