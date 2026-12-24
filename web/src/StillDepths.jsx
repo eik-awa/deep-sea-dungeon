@@ -3262,6 +3262,9 @@ export default function StillDepths() {
   useEffect(() => {
     loadMeta().then((m) => {
       setMeta(m);
+      // 下の振り直しで finalizeLost を呼ぶとき、state の meta はまだ描画前で null のまま。
+      // metaRef にも先に入れておき、全滅の確定が読み込んだ meta を見られるようにする。
+      metaRef.current = m;
       // タスキル後の中断データを確認
       const saved = loadGameState();
       if (saved && saved.screen === "dive" && saved.depth) {
@@ -4193,6 +4196,10 @@ export default function StillDepths() {
   // 読み込んだ meta がまだ metaRef に届いていないので、呼び出し側が渡す。
   function finalizeLost(s0, deathsBefore = metaRef.current?.deaths) {
     const s = s0 || gRef.current;
+    // state の meta(と、それから出す storageN)は起動直後の振り直しではまだ null のため、
+    // metaRef から読む(以前は meta.carried で例外になり、起動のたびに止まっていた)。
+    const meta = metaRef.current || {};
+    const storageN = storageCapOf(meta);
     // 全滅が確定した時点で持っていた遺物は、帰還時と同じく強化素材へ自動で変換する
     // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
     // 紛れ込んだ遺物(allRelics参照)も必ず含める(含めないと帰還時と同じ一括ロストになる)。
