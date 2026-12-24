@@ -20,6 +20,7 @@ import {
 import ICON_IMG from "./assets/icons/index.js";
 import MESSAGES from "./messages.json";
 import { OTHER_APPS, appStoreUrlOf } from "./otherApps.js";
+import { AUTO_BATTLE_DELAY_MS, autoBattleTarget, loadAutoBattle, saveAutoBattle } from "./autoBattle.js";
 
 /* ------------------------------------------------------------
    素材レジストリ
@@ -1985,6 +1986,8 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 /* 2026-11-10: 姉妹作のUI視認性レビューを取り込み、小さいボタンも最低11px/40pxに引き上げ、
    無効時もラベルが読める濃さ(.32→.45)にした。 */
 .sd-btn.sm { padding: 7px 11px; font-size: 11px; letter-spacing: .05em; min-height: 40px; }
+/* オート戦闘の切り替え。ON の間は色を変えて、今オートで進んでいることを示す */
+.sd-btn.sd-auto.on { color: var(--ok); border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
 .sd-btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
 /* 大ボタン: 攻撃・スキル用 */
 .sd-btn-lg { min-height: 56px; padding: 8px 6px; font-size: 15px; letter-spacing: .12em;
@@ -3149,6 +3152,10 @@ export default function StillDepths() {
   const [titleReturnGoal, setTitleReturnGoal] = useState("title");
   const [bagSort, setBagSort] = useState("type"); // 袋の並び順: "type"(種類順=レア度順) | "acq"(入手順)
   const [logOpen, setLogOpen] = useState(false); // 戦闘ログの全文ポップアップ
+  // オート戦闘(レビュー「自動戦闘ができなくて複数敵がいる時はテンポが悪い」を受けて追加)。
+  // ON の間は、各クルーの番に HP の一番低い敵へ通常攻撃を自動で出す。技は自動では使わない
+  // (押せば今までどおり使える)。数値・難易度は変えない。設定は端末に残す。
+  const [autoBattle, setAutoBattle] = useState(() => loadAutoBattle());
   // クルーカードの操作モード。null=閲覧のみ(ドラッグ&入れ替え無効)、"reorder"=並び順入れ替え、
   // "gearSwap"=装備一式の入れ替え。以前はモードを選ばなくても常にドラッグで装備が入れ替わって
   // しまっていた(誤操作の元)ため、明示的にアイコンで選んだ時だけドラッグ/タップ入れ替えが
@@ -5166,6 +5173,35 @@ export default function StillDepths() {
       return m2;
     });
   };
+  // オート戦闘: 自分のクルーの番で、照準・収納・詳細などを開いていなければ、少し待って通常攻撃を出す
+  const autoPaused = !!(unitInfo || logOpen || skillTip || overlay);
+  // act は毎回作り直されるので、最新のものを ref で読む(依存に入れるとタイマーが毎回やり直しになる)
+  const actRef = useRef(null);
+  useEffect(() => { actRef.current = act; });
+  const autoCrew = g.crew;
+  useEffect(() => {
+    if (!autoBattle || autoPaused) return;
+    if (g.phase !== "battle" || g.busy || g.aiming || g.allyAim || g.bagOpen) return;
+    const c0 = autoCrew?.[g.turnIdx];
+    if (!c0 || c0.down) return;
+    const timer = setTimeout(() => {
+      const s = gRef.current;
+      if (s.phase !== "battle" || s.busy || s.aiming || s.allyAim || s.bagOpen) return;
+      const c = s.crew?.[s.turnIdx];
+      if (!c || c.down) return;
+      const t = autoBattleTarget(s.enemies);
+      if (t) actRef.current(false, t.id);
+    }, AUTO_BATTLE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [autoBattle, autoPaused, autoCrew, g.phase, g.busy, g.turnIdx, g.aiming, g.allyAim, g.bagOpen, g.enemies]);
+  const toggleAutoBattle = () => {
+    setAutoBattle((on) => {
+      saveAutoBattle(!on);
+      native("progress", { event: "auto_battle_toggle", on: on ? 0 : 1 });
+      return !on;
+    });
+  };
+
   // 祠を開いている間、見た最大時刻を前へ進めておく(時計の巻き戻しを見分ける基準)
   useEffect(() => {
     if (g.screen !== "shrine" || !metaRef.current) return;
@@ -6034,7 +6070,12 @@ export default function StillDepths() {
                 ) : (
                   <>
                     <span className="sd-prompt">{activeCrew ? `▶ ${activeCrew.name}` : "行動中…"}</span>
-                    <button className="sd-btn sm" style={{ marginLeft: "auto" }}
+                    <button className={`sd-btn sm sd-auto ${autoBattle ? "on" : ""}`} style={{ marginLeft: "auto" }}
+                      aria-pressed={autoBattle}
+                      onClick={toggleAutoBattle}>
+                      {autoBattle ? "オート中" : "オート"}
+                    </button>
+                    <button className="sd-btn sm"
                       onClick={() => setG((s) => ({ ...s, bagOpen: true }))}>
                       収納 {g.bag.length}/{bagCap}
                     </button>
