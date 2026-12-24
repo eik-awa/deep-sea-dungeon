@@ -4344,7 +4344,9 @@ export default function StillDepths() {
             it.kind !== "relic" && !["shards", "carrySlot"].includes(CONSUMABLES[it.itemId]?.kind));
           const carried = [...(prev.carried || []), ...leftover]
             .sort((a, b) => itemScore(b) - itemScore(a))
-            .slice(0, storageN);
+            // storageN(描画時の meta から出す値)ではなく prev から出す。起動直後の勝利の
+            // やり直しでは描画前の既定値(50)のままで、船倉拡張の分が切り捨てられていた。
+            .slice(0, storageCapOf(prev));
           const cored = applyCores(prev, carrySlotGain).meta;
           const m2 = {
             ...prev, clears: prev.clears + 1,
