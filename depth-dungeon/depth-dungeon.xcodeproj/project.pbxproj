@@ -26,6 +26,7 @@
 		D918AB2879DAD73D341CAD17 /* AudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1C3C5A553708EE62558C45 /* AudioManager.swift */; };
 		DA9D07A24A5F393257B487F1 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C54AE6B2ADD9F831DBB22B00 /* ContentView.swift */; };
 		DF9BB99E8C4A5602EA307361 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 808C706880C73754941748AC /* GoogleService-Info.plist */; };
+		F4B068C5BB2996A8D478C3ED /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6DD2651873E7C978F6A036AA /* PrivacyInfo.xcprivacy */; };
 		F3022C220E550B0097E7CCFC /* Pods_depth_dungeon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D65B0CFA0A34FE58D1938CE7 /* Pods_depth_dungeon.framework */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +38,7 @@
 		6A8018FE74B77A8A19C0CC66 /* Below_the_Glass.m4a */ = {isa = PBXFileReference; lastKnownFileType = file; path = Below_the_Glass.m4a; sourceTree = "<group>"; };
 		7B3E5C0A1D6E0C5C6E9BF300 /* AdLoadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdLoadPolicy.swift; sourceTree = "<group>"; };
 		808C706880C73754941748AC /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
+		6DD2651873E7C978F6A036AA /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		82D61E338D4D6341A6908028 /* Pods-depth-dungeon.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-depth-dungeon.release.xcconfig"; path = "Target Support Files/Pods-depth-dungeon/Pods-depth-dungeon.release.xcconfig"; sourceTree = "<group>"; };
 		A43256F79F98E24FD9B37B81 /* Pods-depth-dungeon.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-depth-dungeon.debug.xcconfig"; path = "Target Support Files/Pods-depth-dungeon/Pods-depth-dungeon.debug.xcconfig"; sourceTree = "<group>"; };
 		A8532E8BC470BC3F43D5E461 /* InterstitialAdController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterstitialAdController.swift; sourceTree = "<group>"; };
@@ -119,6 +121,7 @@
 				F3D70664B22AE96F07BF4EB8 /* GameWebView.swift */,
 				808C706880C73754941748AC /* GoogleService-Info.plist */,
 				A8532E8BC470BC3F43D5E461 /* InterstitialAdController.swift */,
+				6DD2651873E7C978F6A036AA /* PrivacyInfo.xcprivacy */,
 				6A0E96ED15325CF133778D30 /* RewardedAdController.swift */,
 			);
 			path = "depth-dungeon";
@@ -199,6 +202,7 @@
 				124B537A4283F5AECFF566A5 /* Attack.mp3 in Resources */,
 				1D6AA1A8E176FB807FF0E121 /* Below_the_Glass.m4a in Resources */,
 				DF9BB99E8C4A5602EA307361 /* GoogleService-Info.plist in Resources */,
+				F4B068C5BB2996A8D478C3ED /* PrivacyInfo.xcprivacy in Resources */,
 				CAAE6C72E738C9A72789F9A7 /* WebApp in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
