@@ -4197,6 +4197,8 @@ export default function StillDepths() {
     // (遺物はもう個別アイテムとして持ち帰り候補に出てこない)。遺物枠が埋まって収納に
     // 紛れ込んだ遺物(allRelics参照)も必ず含める(含めないと帰還時と同じ一括ロストになる)。
     const relicGain = allRelics(s).reduce((sum, r) => sum + relicMaterialValue(r), 0);
+    // 全滅の画面の「最深を更新!」用。更新の前の最深と比べる(表示だけ。保存しない)
+    const prevBest = metaRef.current?.bestDepth || 1;
     setMeta((prev) => {
       const m2 = {
         ...prev, deaths: prev.deaths + 1, bestDepth: Math.max(prev.bestDepth, s.depth),
@@ -4211,7 +4213,7 @@ export default function StillDepths() {
     const dead = { ...s, enemies: s.enemies, crew: s.crew, busy: false };
     // 持ち帰り候補には、その潜航で触れていない既存の船内ストレージ(meta.carried)も
     // 必ず含める(含めないと、死亡確定のたびに既存ストレージが丸ごと消える一括ロストになる)。
-    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []) });
+    setG({ ...dead, phase: "lost", pick: recommendStorage(dead, storageN, meta.carried || []), wipeNewBest: s.depth > prevBest });
     showInterstitial("wipe");
   }
 
@@ -7062,6 +7064,11 @@ export default function StillDepths() {
           <div className="sd-ov-inner">
           <div className="sd-sheet">
             <h2 style={{ color: "var(--danger)" }}>全 滅</h2>
+            {/* 今回たどり着いた深さと、これまでの最深。最深を越えたら「最深を更新!」(表示だけ。報酬なし) */}
+            <div className="sd-wipe-depth" style={{ textAlign: "center", fontSize: 13, color: "var(--ink-dim)", margin: "2px 0 8px" }}>
+              今回 <b style={{ color: "var(--ink)" }}>{depthMeters(g.depth)}m</b> ／ 最深 {depthMeters(Math.max(meta.bestDepth || 1, g.depth))}m
+              {g.wipeNewBest && <span className="sd-wipe-newbest" style={{ marginLeft: 8, color: "var(--amber)", fontWeight: 700 }}>最深を更新!</span>}
+            </div>
             <div className="sd-sub">
               深度 {depthMeters(g.depth)}m、{Z.name}。緊急浮上装置が作動した。<br />
               船内ストレージへ持ち帰れるのは <b style={{ color: "var(--amber)" }}>{storageN} 点</b> まで(種類を問わない共通枠)。
