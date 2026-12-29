@@ -50,7 +50,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
         ITSAppUsesNonExemptEncryption: false
-        NSUserTrackingUsageDescription: "広告を最適化してより関連性の高い内容を表示するために、この識別子の利用を許可してください。"
+        NSUserTrackingUsageDescription: "あなたに合った広告の表示と、広告の効果の測定に、端末の識別子を使います。許可しなくても、遊べる内容は変わりません。"
         SKAdNetworkItems:
           - SKAdNetworkIdentifier: 4dzt52r2t5.skadnetwork
           - SKAdNetworkIdentifier: bvpn9ufa9b.skadnetwork
