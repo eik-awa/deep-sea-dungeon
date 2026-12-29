@@ -1037,7 +1037,7 @@ const SKILL_TREE = [
   { id: "signalSense", name: "救難感度I", cat: "探索", cost: 6, req: null,
     desc: "救難信号ノードの出現率が上がる。", effect: { type: "signalRate", value: 0.08 } },
   { id: "chartRead", name: "海図読み", cat: "探索", cost: 9, req: "signalSense",
-    desc: "海図に隠された海溝分岐が見えるようになる。未知の場所を求める分岐。", effect: { type: "revealHidden", value: 1 } },
+    desc: "潜航中、画面の上部に、いまの深度でこの先に待つ場所(残骸・補給・救難信号など)が表示される。", effect: { type: "revealHidden", value: 1 } },
   { id: "signalSense2", name: "救難感度II", cat: "探索", cost: 8, req: "signalSense",
     desc: "救難信号ノードの出現率が さらに上がる。仲間集めを求める分岐。", effect: { type: "signalRate", value: 0.08 } },
   { id: "scanBook", name: "観測者の記録術", cat: "探索", cost: 7, req: null,
@@ -1052,15 +1052,15 @@ const SKILL_TREE = [
     desc: "潜航の開始時に冷却剤が1つ追加される。", struct: { start: "coolant" } },
   // ── 編成拡大 ── 出航できる人数を 3 → 8 まで1人ずつ広げる長い一本道
   { id: "partyI", name: "編成拡大I", cat: "編成", cost: 8, req: null,
-    desc: "出航できる隊員が 3 → 4 人になる。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 3 → 4 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
   { id: "partyII", name: "編成拡大II", cat: "編成", cost: 14, req: "partyI",
-    desc: "出航できる隊員が 4 → 5 人になる。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 4 → 5 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
   { id: "partyIII", name: "編成拡大III", cat: "編成", cost: 20, req: "partyII",
-    desc: "出航できる隊員が 5 → 6 人になる。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 5 → 6 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
   { id: "partyIV", name: "編成拡大IV", cat: "編成", cost: 28, req: "partyIII",
-    desc: "出航できる隊員が 6 → 7 人になる。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 6 → 7 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
   { id: "partyV", name: "編成拡大V", cat: "編成", cost: 36, req: "partyIV",
-    desc: "出航できる隊員が 7 → 8 人になる(上限)。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 7 → 8 人になる(上限)。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
 
   // ── 継承 ── 全滅時の持ち帰り枠(死亡してもロスト海域へ残せる装備・遺物の数)。
   // 以前は20段階・総コスト1500超で、ボス撃破で得られる残響片の量と釣り合っておらず
@@ -1132,7 +1132,9 @@ const SKILL_CATS = [...new Set(SKILL_TREE.map((s) => s.cat))];
 function skillUnlocked(skill, meta) {
   const z = skill.unlock?.zone;
   if (z == null) return true;
-  return Math.floor(((meta?.bestDepth || 1) - 1) / 10) + 1 >= z;
+  // 主を倒して次の海域が開いた時点(checkpoint)で「到達」とみなす。以前は bestDepth だけを見ていて、
+  // 開いた海域に実際に潜って記録が更新されるまで解放されなかった。
+  return Math.max(Math.floor(((meta?.bestDepth || 1) - 1) / 10) + 1, Math.min(meta?.checkpoint || 1, 10)) >= z;
 }
 const skillUnlockText = (skill) => (skill.unlock?.zone ? `海域${skill.unlock.zone}に到達すると解放されます。` : "");
 function skillPrereqsMet(skill, skills) {
@@ -1844,6 +1846,7 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-tele-l { justify-self: start; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .sd-tele-c { justify-self: center; display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
 .sd-tele-r { justify-self: end; }
+.sd-chart-next { grid-column: 1 / -1; color: var(--cyan); font-size: 11px; line-height: 1.4; }
 .sd-tele-settings { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px;
   border: 1px solid var(--line-2); border-radius: 8px; background: rgba(120,190,220,.08); color: var(--ink-dim);
   cursor: pointer; flex-shrink: 0; }
@@ -2767,7 +2770,7 @@ function itemMetaText(item) {
   return item.kind === "crew"
     ? `${CREW_TYPES[item.type].label}・${CREW_TYPES[item.type].role}・HP${item.maxHp}/攻${item.atk}`
     : item.kind === "gear"
-      ? `${GEAR_TYPES[item.slot].label}・HP+${item.hp} 攻+${item.atk} 防+${item.def}`
+      ? `${GEAR_TYPES[item.slot].label}・HP+${item.hp} 攻+${item.atk} 防+${item.def}${(item.forgeLv || 0) > 0 ? `・鍛冶Lv${item.forgeLv}` : ""}`
       : item.kind === "relic" || item.kind === "material" ? item.desc
       : CONSUMABLES[item.itemId].desc;
 }
@@ -2885,6 +2888,7 @@ function EnemyCard({ e, scanned, aiming, hitId, floats, onPick, onInfo, cinema, 
     ...(shown.r || []).map((t) => ({ key: "r" + t, cls: "r", text: `耐 ${t}` })),
     ...(unknown ? [{ key: "unk", cls: "q", text: "未走査" }] : []),
     ...(e.burning > 0 ? [{ key: "burn", cls: "st", text: `燃焼${e.burning}` }] : []),
+    ...(e.poisoned > 0 ? [{ key: "psn", cls: "st", text: `毒${e.poisoned}` }] : []),
     ...(e.paralyzed > 0 ? [{ key: "para", cls: "st", text: `麻痺${e.paralyzed}` }] : []),
     ...(e.paralyzeImmune > 0 ? [{ key: "pimm", cls: "r", text: `麻痺耐性${e.paralyzeImmune}` }] : []),
     ...(e.exposed > 0 ? [{ key: "exp", cls: "w", text: `露出${e.exposed}` }] : []),
@@ -3041,10 +3045,12 @@ function pickMidNode() {
   for (const [id, w] of MID_NODE_TABLE) { roll -= w; if (roll <= 0) return id; }
   return MID_NODE_TABLE[MID_NODE_TABLE.length - 1][0];
 }
-function layerNodes(depth, signalSkillBonus = 0) {
+// 全8職種が隊にそろっていると、救難信号に出会っても迎え入れられる相手がいない。
+const hasAllCrewTypes = (crew) => new Set((crew || []).filter(Boolean).map((c) => c.type)).size >= Object.keys(CREW_TYPES).length;
+function layerNodes(depth, signalSkillBonus = 0, crew = null) {
   if (layerOf(depth) === 10) return ["boss"];
   const signalBonus = SIGNAL_BASE_RATE + signalSkillBonus;
-  const mid = Math.random() < signalBonus ? "signal" : pickMidNode();
+  const mid = !hasAllCrewTypes(crew) && Math.random() < signalBonus ? "signal" : pickMidNode();
   return ["battle", mid, "battle"];
 }
 const NODE_LABEL = {
@@ -3626,7 +3632,7 @@ export default function StillDepths() {
       }
     }
     let base = {
-      screen: "dive", depth: start, node: 0, nodes: layerNodes(start, skillEffectTotal(meta.skills, "signalRate")), phase: "battle",
+      screen: "dive", depth: start, node: 0, nodes: layerNodes(start, skillEffectTotal(meta.skills, "signalRate"), crew), phase: "battle",
       crew, relics: startRelics, bag: startBag, enemies: [],
       turnIdx: 0, aiming: null, pendingSkill: false, busy: false,
       logs: [], floats: [], drops: [], hitId: null, guardTurns: 0,
@@ -3803,10 +3809,11 @@ export default function StillDepths() {
     if (s.node + 1 < s.nodes.length) { s.node += 1; return enterNode(s); }
     const nd = s.depth + 1;
     if (nd > 100) return s;
-    s.depth = nd; s.node = 0; s.nodes = layerNodes(nd, skillEffectTotal(meta?.skills, "signalRate"));
+    s.depth = nd; s.node = 0; s.nodes = layerNodes(nd, skillEffectTotal(meta?.skills, "signalRate"), s.crew);
     if (layerOf(nd) === 1) s = pushLog(s, `海域 ${zoneOf(nd) + 1}「${ZONES[zoneOf(nd)].name}」へ到達。深度 ${depthMeters(nd)}m。`, true);
     else s = pushLog(s, `深度 ${depthMeters(nd)}m。水圧が増していく。`);
-    return enterNode(s);
+    // 主を倒して次の海域へ入った直後は、傷や装備を整えられるよう準備フェーズを挟む
+    return enterNode(s, layerOf(nd) === 1);
   }
 
   /* ---------- ダメージ計算 ---------- */
@@ -3878,7 +3885,8 @@ export default function StillDepths() {
       const r = strike(target, atk, t.dmg, 1.0, s, scannedRec); F(target.id, r);
       // 毒腺フィン: 25%で毒付与
       if (hasRelic(s, "toxinFin") && target.hp > 0 && !target.poisoned && Math.random() < 0.25) {
-        target.poisoned = 3;
+        target.poisoned = 3; target.poisonDmg = Math.max(2, Math.round(atk * 0.2));
+        s = pushLog(s, `毒腺フィンの毒が${enemyTag(target.id)}に回った。`);
         floats.push({ key: uid(), target: target.id, text: "毒", color: "#9f9", size: 14, t: Date.now() });
       }
       s = pushLog(s, `${c.name}の攻撃。`);
@@ -4139,6 +4147,12 @@ export default function StillDepths() {
         const d = e.burnDmg || 4;
         e.hp = Math.max(0, e.hp - d); e.burning -= 1;
         s = { ...s, floats: [...s.floats, { key: uid(), target: e.id, text: `燃焼 ${d}`, color: "#ff9b6b", size: 15, t: Date.now() }] };
+      }
+      // 毒腺フィンの毒。以前は付与されるだけでターン終了時の処理が無く、ダメージが入らなかった
+      if (e.hp > 0 && e.poisoned > 0) {
+        const d = e.poisonDmg || 2;
+        e.hp = Math.max(0, e.hp - d); e.poisoned -= 1;
+        s = { ...s, floats: [...s.floats, { key: uid(), target: e.id, text: `毒 ${d}`, color: "#9f9", size: 15, t: Date.now() }] };
       }
       if (e.exposed > 0) e.exposed -= 1;
       if (e.paralyzeImmune > 0) e.paralyzeImmune -= 1;
@@ -4583,6 +4597,9 @@ export default function StillDepths() {
      it.locked の一点だけで行う。これにより、保護設定に該当する物でもロック
      ボタンをもう一度押せばその個体だけ解除できる(設定自体は ON のまま)。 */
   const isHighRarity = (it) => rarityIdx(it.rarity) >= rarityIdx("rare");
+  // 失う操作の前に確認を挟む物。高レアに加えて、鍛冶で強化した装備も対象にする
+  const isForged = (it) => (it.forgeLv || 0) > 0 || (it.forgeProgress || 0) > 0;
+  const needsLossConfirm = (it) => isHighRarity(it) || isForged(it);
   const isHealItem = (it) => it.kind === "item" && ["medkit", "serum", "coolant"].includes(it.itemId);
   // 保護設定に該当するか(自動ロックの対象かどうかの判定にのみ使う)
   const matchesAutoLock = (it, m = meta) =>
@@ -4609,7 +4626,7 @@ export default function StillDepths() {
         style={{ flex: 1, fontSize: 11.5, color: it.locked ? "var(--ink-dimmer)" : "var(--danger)",
           borderColor: it.locked ? "var(--line)" : "rgba(255,123,107,.4)", opacity: it.locked ? .5 : 1 }}
         onClick={() => {
-          if (isHighRarity(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: it.id } })); return; }
+          if (needsLossConfirm(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: it.id } })); return; }
           setG((s) => ({ ...s, bag: s.bag.filter((x) => x.id !== it.id) }));
         }}>
         {it.locked ? "ロック中" : "破棄"}
@@ -4646,7 +4663,7 @@ export default function StillDepths() {
           onClick={() => {
             const target = unlocked[0];
             if (!target) return;
-            if (isHighRarity(target)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: target.id } })); return; }
+            if (needsLossConfirm(target)) { setG((s) => ({ ...s, dangerConfirm: { kind: "discard", itemId: target.id } })); return; }
             setG((s) => ({ ...s, bag: s.bag.filter((x) => x.id !== target.id) }));
           }}>
           {allLocked ? "ロック中" : grp.length > 1 ? "破棄(1点)" : "破棄"}
@@ -4875,7 +4892,7 @@ export default function StillDepths() {
       // (以前は黙って収納へ回し、収納も満杯なら持ち帰れずに消えていた)。
       if (!opts.toBag) return { ...s, relicSwap: { relic: r, from: "choice" } };
       if (s.bag.length >= bagCap) {
-        return pushLog({ ...s, relicChoice: null }, "収納がいっぱいで、選んだ遺物を持ち帰れなかった。");
+        return pushLog(s, "収納がいっぱいです。収納を整理してから選び直してください。", true);
       }
       return pushLog({ ...s, relicChoice: null, bag: [...s.bag, r] },
         `遺物枠が埋まっているため、「${r.name}」は収納へ回した。装備画面で枠が空けば装着できる。`, true);
@@ -4899,13 +4916,12 @@ export default function StillDepths() {
       }
       const r = sw.relic;
       if (!s.relicChoice || !s.relicChoice.some((x) => x.id === r.id)) return { ...s, relicSwap: null };
-      const room = s.bag.length < bagCap;
+      // 収納が満杯なら入れ替えない(以前は外した遺物が消えていた)。候補は残るので、整理してから選び直せる
+      if (s.bag.length >= bagCap) return pushLog({ ...s, relicSwap: null }, "収納が満杯のため、遺物を入れ替えられません。収納を整理してから選び直してください。", true);
       const n = { ...s, relicSwap: null, relicChoice: null,
         relics: s.relics.map((x) => (x.id === oldId ? r : x)),
-        bag: room ? [...s.bag, old] : s.bag };
-      return pushLog(refreshHp(n), room
-        ? `遺物「${old.name}」を外して収納へ入れ、「${r.name}」を装着した。`
-        : `収納が満杯のため遺物「${old.name}」を手放し、「${r.name}」を装着した。`, true);
+        bag: [...s.bag, old] };
+      return pushLog(refreshHp(n), `遺物「${old.name}」を外して収納へ入れ、「${r.name}」を装着した。`, true);
     });
   }
   function resupply() {
@@ -5010,7 +5026,7 @@ export default function StillDepths() {
       if (hasSameType(n.crew, c.type, empty >= 0 ? -1 : n.crew.length - 1)) return s;
       const nc = { ...c, baseMaxHp: c.maxHp, cd: 0, buffAtk: 0, guard: 0, down: false };
       if (empty >= 0) n.crew = n.crew.map((x, i) => i === empty ? nc : x);
-      else n.crew = [...n.crew.slice(0, -1), nc]; // 空席が無ければ最後の枠と入れ替え
+      else n.crew = [...n.crew.slice(0, -1), { ...nc, gear: n.crew[n.crew.length - 1].gear || null, weapon: n.crew[n.crew.length - 1].weapon || null }]; // 空席が無ければ最後の枠と入れ替え
       n = refreshHp(n);
       n = pushLog(n, `${c.name}が隊に加わった。`, true);
       return n;
@@ -5025,9 +5041,13 @@ export default function StillDepths() {
   }
   function swapRecruit(c, slot) {
     setG((s) => {
+      if (s.eventDone) return s; // 連打で2人と入れ替わらないように
       if (hasSameType(s.crew, c.type, slot)) return s;
       let n = { ...s, eventDone: true, recruit: null };
-      const nc = { ...c, baseMaxHp: c.maxHp, cd: 0, buffAtk: 0, guard: 0, down: false };
+      const old = s.crew[slot];
+      if (!old) return s;
+      // 外すクルーの装備一式は、入れ替わりで入るクルーが引き継ぐ(以前は装備ごと消えていた)
+      const nc = { ...c, baseMaxHp: c.maxHp, cd: 0, buffAtk: 0, guard: 0, down: false, gear: old.gear || null, weapon: old.weapon || null };
       n.crew = n.crew.map((x, i) => i === slot ? nc : x);
       n = refreshHp(n);
       return pushLog(n, `${c.name}と交代した。`, true);
@@ -5251,7 +5271,14 @@ export default function StillDepths() {
   // 船内ストレージから1点だけ捨てて空きを作る(「アイテム一覧」画面専用)。
   const discardFromStorage = (itemId) => {
     setMeta((prev) => {
-      const m2 = { ...prev, carried: (prev.carried || []).filter((x) => x.id !== itemId) };
+      const m2 = { ...prev, carried: (prev.carried || []).filter((x) => x.id !== itemId || x.locked) };
+      saveMeta(m2);
+      return m2;
+    });
+  };
+  const toggleStorageLock = (itemId) => {
+    setMeta((prev) => {
+      const m2 = { ...prev, carried: (prev.carried || []).map((x) => x.id === itemId ? { ...x, locked: !x.locked } : x) };
       saveMeta(m2);
       return m2;
     });
@@ -5300,7 +5327,7 @@ export default function StillDepths() {
         {overlay === "settings" && <SettingsOverlay meta={meta} setMeta={setMeta} tabBar={tabBar} />}
         {overlay === "help" && <HelpOverlay tabBar={tabBar} />}
         {overlay === "forge" && <ForgeOverlay meta={meta} onForge={forgeGear} tabBar={tabBar} />}
-        {overlay === "storage" && <StorageOverlay meta={meta} storageN={storageN} onDiscard={discardFromStorage} tabBar={tabBar} />}
+        {overlay === "storage" && <StorageOverlay meta={meta} storageN={storageN} onDiscard={discardFromStorage} onToggleLock={toggleStorageLock} tabBar={tabBar} />}
       </>
     );
   };
@@ -5759,6 +5786,19 @@ export default function StillDepths() {
             <span className="sd-zone">{Z.name}</span>
             <span className="sd-depth">{depthMeters(g.depth)}m</span>
           </div>
+          {/* 潜航を中断してタイトルへ。続きは「続きから再開」で戻れる。敵味方の行動の途中と、
+              広告の結果を待つ間は出さない(途中の状態を保存しないため) */}
+          <div className="sd-tele-r">
+            {!["lost", "ending", "return"].includes(g.phase) && (
+              <button className="sd-btn sm" aria-label="潜航を中断してタイトルへ" style={{ padding: "4px 10px", fontSize: 11, margin: "-6px 0" }}
+                disabled={!!g.busy || !!g.rewardAdPending} onClick={pauseToTitle}>中断</button>
+            )}
+          </div>
+          {/* 海図読み: この深度でこの先に待つ場所を、着く前に見せる(表示だけ)。
+              小さい画面で海域名に重ならないよう、下の行に分ける */}
+          {skillHas(meta?.skills, "revealHidden") && g.node + 1 < g.nodes.length && (
+            <span className="sd-chart-next">→ {g.nodes.slice(g.node + 1).map((n) => NODE_LABEL[n]).join("・")}</span>
+          )}
         </div>
 
         {/* メイン領域 */}
@@ -5867,7 +5907,7 @@ export default function StillDepths() {
                     <Cell key={it.id} item={it} hint={gearHint(it)}
                       actionLabel={it.locked ? "ロック中" : `スクラップ(+${rarityIdx(it.rarity) + 1})`}
                       onClick={it.locked ? undefined : () => {
-                        if (isHighRarity(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "scrap", itemId: it.id } })); return; }
+                        if (needsLossConfirm(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "scrap", itemId: it.id } })); return; }
                         scrapItem(it);
                       }} />
                   ))}
@@ -5919,7 +5959,10 @@ export default function StillDepths() {
                       {g.bag.map((it) => (
                         <Cell key={it.id} item={it} hint={gearHint(it)}
                           actionLabel={it.locked ? "ロック中" : "捧げる"}
-                          onClick={it.locked ? undefined : () => gateOffer(it)} />
+                          onClick={it.locked ? undefined : () => {
+                            if (needsLossConfirm(it)) { setG((s) => ({ ...s, dangerConfirm: { kind: "offer", itemId: it.id } })); return; }
+                            gateOffer(it);
+                          }} />
                       ))}
                     </div>
                   )}
@@ -6609,6 +6652,7 @@ export default function StillDepths() {
                     const pct = (c.hp / c.maxHp) * 100;
                     const current = c[field];
                     const delta = gearDeltaParts(gear, current);
+                    const ko = wouldKnockOut(c, g, field, gear);
                     return (
                       <button key={c.id} className="sd-equip-tile"
                         onClick={() => setG((s) => equipGearTo(s, gear.id, c.id, field))}>
@@ -6617,6 +6661,7 @@ export default function StillDepths() {
                         <div className={`eq-bar ${pct < 30 ? "low" : ""}`}><i style={{ width: `${pct}%` }} /></div>
                         <div className="eq-cur">{current ? current.name : "未装備"}</div>
                         <div className="eq-delta"><StatDelta parts={delta} /></div>
+                        {ko && <div className="eq-delta" style={{ color: "var(--danger)" }}>傷が深く装着不可(回復が必要)</div>}
                       </button>
                     );
                   })}
@@ -6676,25 +6721,42 @@ export default function StillDepths() {
       })()}
 
       {/* ── 交代選択(隊が満員のとき) ── */}
-      {g.swapFor && (
-        <div className="sd-ov top" onClick={() => setG((s) => ({ ...s, swapFor: null }))}>
+      {g.swapFor && (() => {
+        const close = () => setG((s) => ({ ...s, swapFor: null, swapSlot: null }));
+        const out = g.swapSlot != null ? g.crew[g.swapSlot] : null;
+        const items = out ? [out.gear, out.weapon].filter(Boolean).map((x) => x.name) : [];
+        return (
+        <div className="sd-ov top" onClick={close}>
           <div className="sd-ov-inner">
           <div className="sd-sheet" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-            <h2>誰と交代する?</h2>
-            <div className="sd-sub">{g.swapFor.name} を隊に加えます。外したクルーはここで別れることになります。</div>
-            <div className="sd-grid">
-              {g.crew.map((c, i) => c && (
-                <Cell key={c.id} item={c} actionLabel="この人と交代"
-                  onClick={() => { const t = g.swapFor; setG((s) => ({ ...s, swapFor: null })); swapRecruit(t, i); }} />
-              ))}
-            </div>
-            <div className="sd-rows">
-              <button className="sd-btn sm" onClick={() => setG((s) => ({ ...s, swapFor: null }))}>やめる</button>
-            </div>
+            {out ? (<>
+              <h2>本当に交代しますか?</h2>
+              <div className="sd-sub" style={{ margin: "8px 0 12px" }}>
+                <b style={{ color: "var(--ink)" }}>{out.name}</b> と別れて、<b style={{ color: "var(--ink)" }}>{g.swapFor.name}</b> を隊に加えます。
+                {items.length > 0 && <><br />装備({items.join("・")})は {g.swapFor.name} が引き継ぎます。</>}
+              </div>
+              <div className="sd-rows">
+                <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={() => setG((s) => ({ ...s, swapSlot: null }))}>選び直す</button>
+                <button className="sd-btn pri" onClick={() => { const t = g.swapFor, i = g.swapSlot; close(); swapRecruit(t, i); }}>交代する</button>
+              </div>
+            </>) : (<>
+              <h2>誰と交代する?</h2>
+              <div className="sd-sub">{g.swapFor.name} を隊に加えます。外したクルーはここで別れることになります。装備は {g.swapFor.name} が引き継ぎます。</div>
+              <div className="sd-grid">
+                {g.crew.map((c, i) => c && (
+                  <Cell key={c.id} item={c} actionLabel="この人と交代"
+                    onClick={() => setG((s) => ({ ...s, swapSlot: i }))} />
+                ))}
+              </div>
+              <div className="sd-rows">
+                <button className="sd-btn sm" onClick={close}>やめる</button>
+              </div>
+            </>)}
           </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ── 遺物の入れ替え(2026-11-22) ── 遺物枠が埋まっている時に、収納の遺物/残骸の3択から
           選んだ遺物を、装着中のどれと入れ替えるかを選ぶ。 */}
@@ -6713,12 +6775,14 @@ export default function StillDepths() {
                   遺物の枠({(g.relics || []).length}/{relicN})が埋まっています。
                   「<b style={{ color: "var(--ink)" }}>{src.name}</b>」({src.desc})と入れ替える遺物を選んでください。
                   {sw.from === "choice" && bagFull
-                    ? "収納が満杯のため、外した遺物は手放すことになります。"
+                    ? "ただし収納が満杯のため、外した遺物を入れる場所がありません。「やめる」を押し、収納を整理してから選び直してください。"
                     : "外した遺物は収納に入ります。"}
                 </div>
                 <div className="sd-grid">
                   {(g.relics || []).map((r) => (
-                    <Cell key={r.id} item={r} actionLabel="これと入れ替える" onClick={() => swapRelic(r.id)} />
+                    <Cell key={r.id} item={r}
+                      actionLabel={sw.from === "choice" && bagFull ? "収納が満杯です" : "これと入れ替える"}
+                      onClick={sw.from === "choice" && bagFull ? undefined : () => swapRelic(r.id)} />
                   ))}
                 </div>
                 <div className="sd-rows">
@@ -6853,17 +6917,18 @@ export default function StillDepths() {
         if (!it) { setG((s) => ({ ...s, dangerConfirm: null })); return null; }
         const r = rarityOf(it.rarity);
         const isScrap = g.dangerConfirm.kind === "scrap";
+        const isOffer = g.dangerConfirm.kind === "offer";
         return (
           <div className="sd-ov top" onClick={() => setG((s) => ({ ...s, dangerConfirm: null }))}>
             <div className="sd-ov-inner">
               <div className="sd-sheet" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
-                <h2>{isScrap ? "スクラップしますか?" : "本当に破棄しますか?"}</h2>
+                <h2>{isScrap ? "スクラップしますか?" : isOffer ? "本当に捧げますか?" : "本当に破棄しますか?"}</h2>
                 <div className="sd-sub" style={{ margin: "8px 0 12px" }}>
                   <span className="sd-rar" style={{ background: r.color, color: "#04121a", marginRight: 6 }}>
                     {"★".repeat(rarityIdx(it.rarity) + 1)}
                   </span>
-                  <b style={{ color: "var(--ink)" }}>{it.name}</b> は高レア品です。
-                  {isScrap ? "分解すると元には戻せません。" : "破棄すると二度と手に入りません。"}
+                  <b style={{ color: "var(--ink)" }}>{it.name}</b> は{isForged(it) ? `鍛冶で強化した装備(鍛冶Lv ${it.forgeLv || 0})` : "高レア品"}です。
+                  {isScrap ? "分解すると元には戻せません。" : isOffer ? "捧げると失われます。" : "破棄すると二度と手に入りません。"}
                 </div>
                 <div className="sd-rows">
                   <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={() => setG((s) => ({ ...s, dangerConfirm: null }))}>やめる</button>
@@ -6871,6 +6936,7 @@ export default function StillDepths() {
                     onClick={() => {
                       setG((s) => ({ ...s, dangerConfirm: null }));
                       if (isScrap) scrapItem(it);
+                      else if (isOffer) gateOffer(it);
                       else setG((s) => {
                         // ダイアログを開いてから閉じるまでの間にロック状態が変わっている可能性を考慮し、
                         // 実行直前にもう一度 s.bag から再確認してから破棄する。
@@ -6878,7 +6944,7 @@ export default function StillDepths() {
                         if (!live || live.locked) return s;
                         return { ...s, bag: s.bag.filter((x) => x.id !== live.id) };
                       });
-                    }}>{isScrap ? "スクラップする" : "破棄する"}</button>
+                    }}>{isScrap ? "スクラップする" : isOffer ? "捧げる" : "破棄する"}</button>
                 </div>
               </div>
             </div>
@@ -6902,7 +6968,8 @@ export default function StillDepths() {
             ["攻撃力", `${crewAtk(c, g)}${c.buffAtk > 0 ? "(バフ込み)" : ""}`],
             ["防御", `${crewDef(c)}`],
             ["攻撃力バフ", c.buffAtk > 0 ? `+${Math.round(c.buffAtk * 100)}%・残り${c.buffT || 0}ターン` : "なし"],
-            ...((c.guard > 0 || g.guardTurns > 0) ? [["耐圧殻", `被ダメージ軽減・残り${Math.max(c.guard || 0, g.guardTurns || 0)}ターン`]] : []),
+            ...((c.guard > 0 || g.guardTurns > 0) ? [["被ダメージ軽減(耐圧殻)", `-35%・残り${Math.max(c.guard || 0, g.guardTurns || 0)}ターン`]] : []),
+            ...(g.coolTurns > 0 ? [["被ダメージ軽減(冷却剤)", `-40%・残り${g.coolTurns}ターン`]] : []),
             ...(c.burning > 0 ? [["燃焼", `残り${c.burning}ターン`]] : []),
             ...(c.poisoned > 0 ? [["毒", `残り${c.poisoned}ターン`]] : []),
             ["技", c.down ? "—" : c.cd > 0 ? `あと${c.cd}ターンで使用可` : "使用可"],
@@ -6936,6 +7003,7 @@ export default function StillDepths() {
           ...(unknown && !e.veiled ? [["未判明", "観測士の全域走査、または弱点属性の攻撃で判明"]] : []),
           ...(e.exposed > 0 ? [["露出", `被ダメージ+25%・残り${e.exposed}ターン`]] : []),
           ...(e.burning > 0 ? [["燃焼", `残り${e.burning}ターン`]] : []),
+          ...(e.poisoned > 0 ? [["毒", `残り${e.poisoned}ターン(毎ターン${e.poisonDmg || 2}ダメージ)`]] : []),
           ...(e.paralyzed > 0 ? [["麻痺", `残り${e.paralyzed}ターン`]] : []),
           ...(e.paralyzeImmune > 0 ? [["麻痺耐性", `残り${e.paralyzeImmune}ターン`]] : []),
           ...(e.anomaly ? [["離脱", `あと${e.fleeIn}ターンで離脱`]] : []),
@@ -7003,6 +7071,13 @@ export default function StillDepths() {
                   鍛冶Lv {gi.forgeLv}/{FORGE_LV_MAX}(上乗せ: {forgeParts.length > 0 ? forgeParts.join(" ") : "まだ無し"})
                 </div>
               )}
+              {g.phase !== "battle" && (() => {
+                const tgt = g.crew.find((x) => x && x.id === crewId);
+                const why = !tgt ? null
+                  : g.bag.length >= bagCap ? "収納が満杯のため外せません。先に不要な物を破棄してください。"
+                  : wouldKnockOut(tgt, g, field, null) ? `${tgt.name}は傷が深く、外すと最大HPが足りずに倒れてしまうため外せません。回復すると外せます。` : null;
+                return why ? <div className="sd-note" style={{ marginTop: 10 }}>{why}</div> : null;
+              })()}
               {g.phase !== "battle" && (
                 <button className="sd-btn sm" aria-label={`${label}を外して収納`} style={{ width: "100%", marginTop: 10 }}
                   onClick={() => {
@@ -7263,11 +7338,15 @@ function NewGameReviewOverlay({ g, meta, storageN, onClose, onConfirm }) {
   const [peekId, setPeekId] = useState(null);
   const toggle = (it) => {
     setPeekId(it.id);
+    setLossWarned(false);
     setPick((p) => {
       if (p.includes(it.id)) return p.filter((x) => x !== it.id);
       return p.length < storageN ? [...p, it.id] : p;
     });
   };
+  // 強化した装備・ロック品を選び忘れたまま帰還しようとしたら、一度だけ確認する
+  const [lossWarned, setLossWarned] = useState(false);
+  const losing = salvage.filter((it) => !pick.includes(it.id) && (it.locked || (it.forgeLv || 0) > 0 || (it.forgeProgress || 0) > 0));
   const peek = peekId ? salvage.find((it) => it.id === peekId) : null;
   return (
     <div className="sd-ov top" onClick={onClose}>
@@ -7321,11 +7400,19 @@ function NewGameReviewOverlay({ g, meta, storageN, onClose, onConfirm }) {
               選択 <span style={{ color: pick.length >= storageN ? "var(--amber)" : "var(--ink-dim)" }}>{pick.length}/{storageN}</span>
             </div>
           </div>
+          {lossWarned && losing.length > 0 && (
+            <div className="sd-note">
+              鍛冶で強化した装備・ロックした物が、持ち帰りに入っていません: {losing.map((x) => x.name).join("・")}。このまま帰還すると失われます。
+            </div>
+          )}
           <div className="sd-rows">
             <button className="sd-btn sm" style={{ marginRight: "auto" }} onClick={onClose}>やめる</button>
             <button className="sd-btn pri"
-              onClick={() => onConfirm(salvage.filter((it) => pick.includes(it.id)), relicMaterialGain)}>
-              この内容で帰還する
+              onClick={() => {
+                if (losing.length > 0 && !lossWarned) { setLossWarned(true); return; }
+                onConfirm(salvage.filter((it) => pick.includes(it.id)), relicMaterialGain);
+              }}>
+              {lossWarned && losing.length > 0 ? "失って帰還する" : "この内容で帰還する"}
             </button>
           </div>
         </div>
@@ -8018,6 +8105,7 @@ function HelpOverlay({ tabBar }) {
                 <div>・連れて行くクルーは<b style={{ color: "var(--ink)" }}>潜航開始時に名簿から無作為に選ばれます</b>(プレイヤーが手動で選ぶ方式ではありません)。名簿に登録されている職種が多いほど、毎回違う顔ぶれで出航することになります。</div>
                 <div>・名簿の母集団は、<b style={{ color: "var(--ink)" }}>常設の基本3職(銛撃手・医療士・観測士)</b>と、<b style={{ color: "var(--ink)" }}>潜航中の救難信号で見つけて加入させた職種</b>です(下記「救難信号」参照)。見つけた職種は以後ずっと名簿に残り、抽選対象になります。</div>
                 <div>・連れて行ける人数(編成枠)は既定3人で、スキルツリー「編成拡大I〜V」でひとりずつ最大8人まで広げられます。名簿の職種数が編成枠より少ない場合は、足りない分は<b style={{ color: "var(--ink)" }}>空席</b>のまま出航します(空席は潜航中に救難信号で見つけた人を迎え入れる枠として使えます)。</div>
+                <div>・隊の人数が増えるほど、<b style={{ color: "var(--ink)" }}>敵と主の最大HPも増えます</b>(3人のときを1倍として、{[4, 5, 6, 7, 8].map((n) => `${n}人で約${enemyScale(n).toFixed(1)}倍`).join("、")})。敵の攻撃力と装甲、出現する数は人数では変わりません。人数は、その戦闘が始まる時に隊にいるクルーで数えます(空席は数えません)。</div>
                 <div>・結果が気に入らない時は、出航編成画面の「再抽選」ボタンで残響片{CREW_REROLL_COST}を払って選び直せます(回数制限はありませんが、残響片が足りないと押せません)。</div>
               </div>
             </HelpSection>
@@ -8126,7 +8214,7 @@ function HelpOverlay({ tabBar }) {
             </HelpSection>
             <HelpSection title="レア度">
               <div className="sd-sub" style={{ marginBottom: 8 }}>
-                装備(耐圧服/増幅器/武器)・遺物・クルーには5段階のレア度があります。レア度が高いほど性能が良く、深い海域ほど高レアが出やすくなります。
+                装備(耐圧服/増幅器/武器)と遺物には5段階のレア度があります。レア度が高いほど性能が良く、深い海域ほど高レアが出やすくなります。クルーにレア度の差は無く、深い場所の救難信号で出会うクルーほど能力が高くなります。
               </div>
               <table className="sd-tbl">
                 <thead><tr><th>レア度</th><th>基礎性能倍率</th></tr></thead>
@@ -8212,7 +8300,7 @@ function HelpOverlay({ tabBar }) {
                   { label: "行商", desc: "廃品回収で貯めた鉄屑を使って、回復キットなどの消耗品と交換できます(スキル「行商の顔なじみ/信用」で割引)。" },
                   { label: "関所", desc: "収納品(ロック中のものを除く)を1つ捧げると無傷で通過できます。何も捧げず強行突破すると、隊全員が被ダメージ(スキル「関所の心得」で軽減、戦闘不能にはなりません)。" },
                   { label: "人魚", desc: "出会うと隊全体に一定ターンの攻撃力上昇の祝福がかかります(スキル「人魚との縁/誓約」で効果量・持続ターンが伸びます)。" },
-                  { label: "救難信号", desc: "3人の候補から1人だけ選んで隊に迎え入れられます。隊にいる職種は候補に出ません(同じ職種は1人まで)。迎え入れた職種は名簿に永続登録され、以後の出航編成の抽選対象になります(名簿を増やす主な手段です)。出現率はスキル「救難感度I/II」で上がります。" },
+                  { label: "救難信号", desc: "3人の候補から1人だけ選んで隊に迎え入れられます。隊にいる職種は候補に出ません(同じ職種は1人まで)。迎え入れた職種は名簿に永続登録され、以後の出航編成の抽選対象になります(名簿を増やす主な手段です)。出現率はスキル「救難感度I/II」で上がります。全8職種が隊にそろっている間は救難信号は現れず、代わりにほかの地点に出会います。隊が満員のときは誰かと交代になり、装備は新しいクルーが引き継ぎます。" },
                 ].map((n) => (
                   <div key={n.label} style={{ display: "flex", gap: 10, padding: "7px 10px", background: "rgba(6,14,24,.5)", borderRadius: 8 }}>
                     <div style={{ minWidth: 62, flexShrink: 0, fontSize: 11, fontWeight: 700, color: "var(--cyan)" }}>{n.label}</div>
@@ -8456,7 +8544,7 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
    数値)へ変換される(固定の編成にならないよう、潜航中に見つけた物をその場で使う
    一回限りの力にしてある)。空きを作りたい時はここから個別に捨てられる。
 ============================================================ */
-function StorageOverlay({ meta, storageN, onDiscard, tabBar }) {
+function StorageOverlay({ meta, storageN, onDiscard, onToggleLock, tabBar }) {
   const items = meta?.carried || [];
   // 2026-11-11: 「倉庫の削除は確認をつけて。基本捨てることはない」という要望を受け、
   // タップ即削除から確認ダイアログ経由に変更した(倉庫は持ち帰った物の長期保管場所で、
@@ -8475,7 +8563,13 @@ function StorageOverlay({ meta, storageN, onDiscard, tabBar }) {
         ) : (
           <div className="sd-grid">
             {items.map((it) => (
-              <Cell key={it.id} item={it} onClick={() => setConfirmId(it.id)} actionLabel="タップで捨てる" />
+              <div key={it.id}>
+                <Cell item={it} onClick={it.locked ? undefined : () => setConfirmId(it.id)} actionLabel={it.locked ? "ロック中" : "タップで捨てる"} />
+                <button className={`sd-lock-btn ${it.locked ? "on" : ""}`} style={{ marginTop: 4 }}
+                  aria-label={`${it.name}${it.locked ? "のロックを解除" : "をロックする"}`} onClick={() => onToggleLock(it.id)}>
+                  {it.locked ? <Lock size={14} /> : <Unlock size={14} />}
+                </button>
+              </div>
             ))}
           </div>
         )}
