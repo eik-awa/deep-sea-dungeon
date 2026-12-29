@@ -23,6 +23,7 @@
 		A4CE38BCE672EC78EBAD54D5 /* InterstitialAdController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8532E8BC470BC3F43D5E461 /* InterstitialAdController.swift */; };
 		C54ED71796B13E96B149AFD2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B1EDDCCFB42FC61E6E73B2BA /* Assets.xcassets */; };
 		CAAE6C72E738C9A72789F9A7 /* WebApp in Resources */ = {isa = PBXBuildFile; fileRef = EB0C08F3D86459B35133D5A3 /* WebApp */; };
+		CCFD60AF97EB4FBFE1111C75 /* VungleAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = FDC1B3FA870DD8232170D911 /* VungleAdapter */; };
 		D918AB2879DAD73D341CAD17 /* AudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1C3C5A553708EE62558C45 /* AudioManager.swift */; };
 		DA9D07A24A5F393257B487F1 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C54AE6B2ADD9F831DBB22B00 /* ContentView.swift */; };
 		DF9BB99E8C4A5602EA307361 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 808C706880C73754941748AC /* GoogleService-Info.plist */; };
@@ -58,6 +59,7 @@
 			files = (
 				6E37345B0705123803B5015E /* UnityMediationSDK in Frameworks */,
 				5149283BD8D6A57C2924F28C /* UnityAdsAdapter in Frameworks */,
+				CCFD60AF97EB4FBFE1111C75 /* VungleAdapter in Frameworks */,
 				359608E1F37C12C2432CA9C1 /* FirebaseCore in Frameworks */,
 				51800861CEEAED45ACD8B2A5 /* FirebaseAnalytics in Frameworks */,
 				F3022C220E550B0097E7CCFC /* Pods_depth_dungeon.framework in Frameworks */,
@@ -145,6 +147,7 @@
 			packageProductDependencies = (
 				14BEB3FC086D73739438FA94 /* UnityMediationSDK */,
 				F1328725DCB98AE1058C1634 /* UnityAdsAdapter */,
+				FDC1B3FA870DD8232170D911 /* VungleAdapter */,
 				27D2527CF4267999D3718540 /* FirebaseCore */,
 				476AECA6DB5D381700901D83 /* FirebaseAnalytics */,
 			);
@@ -179,6 +182,7 @@
 				29F2122F1442CA44F9B98D76 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 				39CB9686C954DC7BBADAE01A /* XCRemoteSwiftPackageReference "LevelPlay-Swift-Package" */,
 				3F5A447A5999E21DC3A7EF09 /* XCRemoteSwiftPackageReference "LevelPlay-UnityAds-Adapter-Swift-Package" */,
+				A522376D5BABBFAB6C4B4181 /* XCRemoteSwiftPackageReference "LevelPlay-Vungle-Adapter-Swift-Package" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1684BA0E58784A8E13551B88 /* Products */;
@@ -214,13 +218,9 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-depth-dungeon/Pods-depth-dungeon-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			inputPaths = (
-			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-depth-dungeon/Pods-depth-dungeon-frameworks-${CONFIGURATION}-output-files.xcfilelist",
-			);
-			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -495,6 +495,14 @@
 				kind = branch;
 			};
 		};
+		A522376D5BABBFAB6C4B4181 /* XCRemoteSwiftPackageReference "LevelPlay-Vungle-Adapter-Swift-Package" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ironsource-mobile/LevelPlay-Vungle-Adapter-Swift-Package";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -517,6 +525,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 3F5A447A5999E21DC3A7EF09 /* XCRemoteSwiftPackageReference "LevelPlay-UnityAds-Adapter-Swift-Package" */;
 			productName = UnityAdsAdapter;
+		};
+		FDC1B3FA870DD8232170D911 /* VungleAdapter */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A522376D5BABBFAB6C4B4181 /* XCRemoteSwiftPackageReference "LevelPlay-Vungle-Adapter-Swift-Package" */;
+			productName = VungleAdapter;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
