@@ -11,6 +11,9 @@ packages:
   UnityAdsAdapter:
     url: https://github.com/ironsource-mobile/LevelPlay-UnityAds-Adapter-Swift-Package
     branch: main
+  VungleAdapter:
+    url: https://github.com/ironsource-mobile/LevelPlay-Vungle-Adapter-Swift-Package
+    branch: main
   Firebase:
     url: https://github.com/firebase/firebase-ios-sdk
     from: "12.17.0"
@@ -34,6 +37,8 @@ targets:
         product: UnityMediationSDK
       - package: UnityAdsAdapter
         product: UnityAdsAdapter
+      - package: VungleAdapter
+        product: VungleAdapter
       - package: Firebase
         product: FirebaseCore
       - package: Firebase
@@ -131,6 +136,30 @@ targets:
           - SKAdNetworkIdentifier: ydx93a7ass.skadnetwork
           - SKAdNetworkIdentifier: zmvfpc5aq8.skadnetwork
           - SKAdNetworkIdentifier: zq492l623r.skadnetwork
+          - SKAdNetworkIdentifier: 24t9a8vw3c.skadnetwork
+          - SKAdNetworkIdentifier: 523jb4fst2.skadnetwork
+          - SKAdNetworkIdentifier: 54nzkqm89y.skadnetwork
+          - SKAdNetworkIdentifier: 6xzpu9s2p8.skadnetwork
+          - SKAdNetworkIdentifier: 7953jerfzd.skadnetwork
+          - SKAdNetworkIdentifier: 7fmhfwg9en.skadnetwork
+          - SKAdNetworkIdentifier: 7rz58n8ntl.skadnetwork
+          - SKAdNetworkIdentifier: 9b89h5y424.skadnetwork
+          - SKAdNetworkIdentifier: 9yg77x724h.skadnetwork
+          - SKAdNetworkIdentifier: c3frkrj4fj.skadnetwork
+          - SKAdNetworkIdentifier: cg4yq2srnc.skadnetwork
+          - SKAdNetworkIdentifier: cj5566h2ga.skadnetwork
+          - SKAdNetworkIdentifier: ejvt5qm6ak.skadnetwork
+          - SKAdNetworkIdentifier: g28c52eehv.skadnetwork
+          - SKAdNetworkIdentifier: ggvn48r87g.skadnetwork
+          - SKAdNetworkIdentifier: gta9lk7p23.skadnetwork
+          - SKAdNetworkIdentifier: kbmxgpxpgc.skadnetwork
+          - SKAdNetworkIdentifier: mls7yz5dvl.skadnetwork
+          - SKAdNetworkIdentifier: mtkv5xtk9e.skadnetwork
+          - SKAdNetworkIdentifier: n66cz3y3bx.skadnetwork
+          - SKAdNetworkIdentifier: n6fk4nfna4.skadnetwork
+          - SKAdNetworkIdentifier: qu637u8glc.skadnetwork
+          - SKAdNetworkIdentifier: r45fhb6rf7.skadnetwork
+          - SKAdNetworkIdentifier: xy9t38ct57.skadnetwork
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: eik-awa.depth-dungeon
