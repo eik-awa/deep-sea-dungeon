@@ -39,7 +39,7 @@ function loadGame(src = SRC, replacements = []) {
     has: (t, k) => k in t || !(k in globalThis),
     get: (t, k) => (k in t ? t[k] : k === Symbol.unscopables ? undefined : stub),
   });
-  const names = ["RARITIES","rarityOf","rarityIdx","DMG","CREW_TYPES","GEAR_TYPES","gearBandOf","RELICS","RELIC_MIN_ZONE","CONSUMABLES","bombPower","ENEMY_BOOK","ZONES","zoneOf","layerOf","rollRarity","makeCrew","FORGE_LV_MAX","forgeLevelCost","simulateForge","applyForgeLv","relicMaterialValue","makeGear","makeRelic","makeConsumable","rookieMercy","bossMercy","enemyScale","makeEnemy","makeAnomaly","makeBoss","encounterFor","SKILL_TREE","SKILL_BY_ID","skillUnlocked","skillPrereqsMet","skillEffectTotal","skillHas","skillStructural","PARTY_BASE","PARTY_MAX","partyCap","AFF_W","AFF_R","layerNodes","SIGNAL_BASE_RATE","MID_NODE_TABLE","TEMPERED_HULL_CAP","CREW_NET_CAP","CARRY_SLOT_MAX","CORE_OVERFLOW_MATERIAL"];
+  const names = ["RARITIES","rarityOf","rarityIdx","DMG","CREW_TYPES","GEAR_TYPES","gearBandOf","RELICS","RELIC_MIN_ZONE","CONSUMABLES","bombPower","ENEMY_BOOK","ZONES","zoneOf","layerOf","rollRarity","makeCrew","FORGE_LV_MAX","forgeLevelCost","simulateForge","applyForgeLv","relicMaterialValue","makeGear","makeRelic","makeConsumable","rookieMercy","bossMercy","enemyScale","enemyHitsFor","makeEnemy","makeAnomaly","makeBoss","encounterFor","SKILL_TREE","SKILL_BY_ID","skillUnlocked","skillPrereqsMet","skillEffectTotal","skillHas","skillStructural","PARTY_BASE","PARTY_MAX","partyCap","AFF_W","AFF_R","layerNodes","SIGNAL_BASE_RATE","MID_NODE_TABLE","TEMPERED_HULL_CAP","CREW_NET_CAP","CARRY_SLOT_MAX","CORE_OVERFLOW_MATERIAL"];
   const fn = new Function("__env", `with (__env) { ${code}\n return { ${names.join(",")} }; }`);
   const G = fn(env);
   // 抽出範囲の外にある広告の日次上限・異常個体の記憶結晶数も本体から読む
@@ -190,26 +190,29 @@ function makeSim(srcPath, opts = {}) {
           }
           if (!e.charge && Math.random() < 0.28) { e.charge = true; continue; }
         }
-        const living = d.crew.filter((c) => c && !c.down);
-        if (!living.length) break;
-        const tgt = Math.random() < 0.35 ? living.slice().sort((a, b) => a.hp - b.hp)[0] : pick(living);
-        let dmg = Math.max(1, Math.round(e.atk * rnd(0.9, 1.1)) - defOf(tgt));
-        if (e.boss && e.charge) { dmg = Math.round(dmg * 2); e.charge = false; }
-        if (tgt.guard > 0 || d.guardTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.65));
-        if (d.coolTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.6));
-        if (hasR(d, "pressureFin")) dmg = Math.max(1, dmg - 1);
-        const flat = sk(meta, "flatDR"); if (flat > 0) dmg = Math.max(1, dmg - flat);
-        const low = sk(meta, "lowHpDR"); if (low > 0 && tgt.hp <= tgt.maxHp * 0.25) dmg = Math.max(1, Math.round(dmg * (1 - low)));
-        if (hasR(d, "temperedHull") && !O.noTemperedHull) dmg = Math.min(dmg, Math.max(1, Math.round(tgt.maxHp * G.TEMPERED_HULL_CAP)));
-        if (tgt.hp - dmg <= 0 && endureReady.has(tgt)) { endureReady.delete(tgt); dmg = Math.max(0, tgt.hp - 1); }
-        tgt.hp = Math.max(0, tgt.hp - dmg);
-        st.taken += dmg;
-        if (e.drain) e.hp = Math.min(e.maxHp, e.hp + Math.round(dmg / 2));
-        if (e.burn && Math.random() < 0.35 && !tgt.burning) tgt.burning = 2;
-        if (e.poison && Math.random() < 0.35 && !tgt.poisoned) tgt.poisoned = 3;
-        if (tgt.hp <= 0) {
-          tgt.down = true; tgt.cd = 0;
-          if (hasR(d, "crewNet")) d.crew.forEach((c) => { if (c && !c.down && c !== tgt) { c.buffAtk = Math.max(c.buffAtk || 0, Math.min((c.buffAtk || 0) + 0.2, G.CREW_NET_CAP)); c.buffT = Math.max(c.buffT || 0, 3); } });
+        const hits = G.enemyHitsFor(d.crew.filter((c) => c && !c.down).length);
+        for (let hit = 0; hit < hits; hit++) {
+          const living = d.crew.filter((c) => c && !c.down);
+          if (!living.length) break;
+          const tgt = Math.random() < 0.35 ? living.slice().sort((a, b) => a.hp - b.hp)[0] : pick(living);
+          let dmg = Math.max(1, Math.round(e.atk * rnd(0.9, 1.1)) - defOf(tgt));
+          if (e.boss && e.charge) { dmg = Math.round(dmg * 2); e.charge = false; }
+          if (tgt.guard > 0 || d.guardTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.65));
+          if (d.coolTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.6));
+          if (hasR(d, "pressureFin")) dmg = Math.max(1, dmg - 1);
+          const flat = sk(meta, "flatDR"); if (flat > 0) dmg = Math.max(1, dmg - flat);
+          const low = sk(meta, "lowHpDR"); if (low > 0 && tgt.hp <= tgt.maxHp * 0.25) dmg = Math.max(1, Math.round(dmg * (1 - low)));
+          if (hasR(d, "temperedHull") && !O.noTemperedHull) dmg = Math.min(dmg, Math.max(1, Math.round(tgt.maxHp * G.TEMPERED_HULL_CAP)));
+          if (tgt.hp - dmg <= 0 && endureReady.has(tgt)) { endureReady.delete(tgt); dmg = Math.max(0, tgt.hp - 1); }
+          tgt.hp = Math.max(0, tgt.hp - dmg);
+          st.taken += dmg;
+          if (e.drain) e.hp = Math.min(e.maxHp, e.hp + Math.round(dmg / 2));
+          if (e.burn && Math.random() < 0.35 && !tgt.burning) tgt.burning = 2;
+          if (e.poison && Math.random() < 0.35 && !tgt.poisoned) tgt.poisoned = 3;
+          if (tgt.hp <= 0) {
+            tgt.down = true; tgt.cd = 0;
+            if (hasR(d, "crewNet")) d.crew.forEach((c) => { if (c && !c.down && c !== tgt) { c.buffAtk = Math.max(c.buffAtk || 0, Math.min((c.buffAtk || 0) + 0.2, G.CREW_NET_CAP)); c.buffT = Math.max(c.buffT || 0, 3); } });
+          }
         }
       }
       const half = hasR(d, "gillFilter") || G.skillHas(meta.skills, "dotHalf");
@@ -291,7 +294,7 @@ function makeSim(srcPath, opts = {}) {
     // 3) 魚雷(固定ダメージ・全体)
     const al = alive();
     if (al.length >= 2) {
-      const bp = G.bombPower(d.depth);
+      const bp = G.bombPower(d.depth, d.crew.filter(Boolean).length);
       const normal = Math.max(...al.map((e) => expDmg(e, atk, t.dmg, 1, d, meta)));
       if (bp * al.length > normal * 2.5 && spendItem(d, "torpedo")) { al.forEach((e) => (e.hp = Math.max(0, e.hp - bp))); st.items++; return; }
     }
@@ -607,7 +610,7 @@ function makeSim(srcPath, opts = {}) {
     const struct = G.skillStructural(meta.skills);
     const relicN = Math.max(meta.relicSlots || 1, struct.relicFloor);
     const carryN = meta.carrySlots + struct.carryBonus;
-    const partyN = G.partyCap(meta.skills);
+    const partyN = O.partyN || G.partyCap(meta.skills);
     const start = O.noCheckpoint ? 1 : (Math.min(meta.checkpoint, 10) - 1) * 10 + 1;
     // 編成(名簿から重複なし)
     const types = [...new Set([...meta.roster, "harpoon", "medic", "scanner"])].filter((t) => CT[t]);
@@ -652,7 +655,7 @@ function makeSim(srcPath, opts = {}) {
     let result = "lose";
     outer: for (let depth = start; depth <= 100; depth++) {
       d.depth = depth;
-      const nodes = G.layerNodes(depth, sk(meta, "signalRate"));
+      const nodes = G.layerNodes(depth, sk(meta, "signalRate"), d.crew);
       for (const kind of nodes) {
         ctx.time += 3;
         if (hasR(d, "tideGlass")) d.crew.forEach((c) => { if (c && !c.down) c.hp = Math.min(c.maxHp, c.hp + Math.round(c.maxHp * 0.08)); });
@@ -831,8 +834,40 @@ function itemAudit() {
   }
 }
 
+
+// ---- 人数監査(--party) ----
+// 各海域の壁で足止め中の状態から、隊の人数だけを3〜8人に固定して1回潜り、その海域で進めた階層と
+// 突破率を比べる。名簿は全8職種そろえる(人数の差だけを見るため)。人数を増やすスキルが「得をしない」
+// 「簡単になりすぎる」のどちらにも寄っていないかを確かめる。
+function partyAudit() {
+  const extra = process.env.SD_REPLACE ? { srcReplace: JSON.parse(process.env.SD_REPLACE) } : {};
+  const ZS = (process.env.ZONES || "2,3,5,7,9,10").split(",").map(Number);
+  const PER = Number(process.env.SNAPS || 30), K = Number(process.env.K || 20);
+  const snaps = Object.fromEntries(ZS.map((z) => [z, []]));
+  let taken = {};
+  const collector = makeSim(SRC, { ...extra, onDiveStart: (meta) => {
+    const z = meta.checkpoint;
+    if (!snaps[z] || snaps[z].length >= PER || (taken[z] || 0) >= 2 || Math.random() > 0.15) return;
+    taken[z] = (taken[z] || 0) + 1;
+    snaps[z].push(structuredClone(meta));
+  } });
+  for (let p = 0; p < 80 && ZS.some((z) => snaps[z].length < PER); p++) { taken = {}; collector.runPlayer(1000); }
+  const all = Object.keys(collector.G.CREW_TYPES);
+  console.log(`\n人数監査(各海域の壁の状態${PER}件×${K}回。進めた階層の平均(10=主を撃破)と突破率)`);
+  console.log(["人数".padEnd(8), ...ZS.map((z) => `海域${z}`.padStart(16))].join(""));
+  for (let n = 3; n <= 8; n++) {
+    const sim = makeSim(SRC, { ...extra, partyN: n });
+    const cells = ZS.map((z) => {
+      let ok = 0, prog = 0, c = 0;
+      for (const m0 of snaps[z]) { const m = { ...m0, roster: [...all] }; for (let k = 0; k < K; k++) { const t = sim.tryDive(m); ok += t.cleared ? 1 : 0; prog += t.progress; c++; } }
+      return `${(prog / c).toFixed(2)} ${(ok / c * 100).toFixed(0).padStart(3)}%`.padStart(16);
+    });
+    console.log([`${n}人`.padEnd(8), ...cells].join(""));
+  }
+}
+
 const N = Number(process.argv.find((x) => /^\d+$/.test(x)) || process.env.N || 40);
-if (process.argv.includes("--items")) { itemAudit(); } else {
+if (process.argv.includes("--party")) { partyAudit(); } else if (process.argv.includes("--items")) { itemAudit(); } else {
 console.log("=== 深海戦航 メタ進行シミュレーション ===");
 const optsMain = { useAds: !process.env.SD_NO_ADS, noTemperedHull: !!process.env.SD_NO_HULL };
 const rsMain = scenario(`現行(広告${optsMain.useAds ? "あり" : "なし"}${optsMain.noTemperedHull ? "・焼き入れ殻なし" : ""})`, SRC, optsMain);

@@ -280,7 +280,10 @@ const coreLogText = (name, m) => ((m?.carrySlots || 1) < CARRY_SLOT_MAX
 // 与える(命中判定・弱点補正なし)。以前は 22+depth*2 と控えめで、ターン+アイテムを
 // 消費する割に見劣りし使い所が少なかったため、底上げした。深度による伸びも大きくして
 // 深い海域でも選択肢になるようにしてある。
-const bombPower = (depth) => 40 + depth * 4;
+// 魚雷は固定ダメージのため、人数で敵のHPが増えると相対的に弱くなっていた(レビュー: 「3人なら
+// 魚雷2発で倒せた主が、人数を増やすと10発でも倒せない」)。敵のHPと同じ倍率をかけて、
+// 人数に関係なく敵の最大HPに対する割合をそろえる。
+const bombPower = (depth, crewSize) => Math.round((40 + depth * 4) * enemyScale(crewSize));
 // 行商(ショップ)の品揃え。鉄屑(この潜航限定の資源)で交換する。
 const SHOP_STOCK = [
   { id: "medkit", price: 3 }, { id: "serum", price: 5 }, { id: "charge", price: 4 },
@@ -880,9 +883,25 @@ const bossMercy = (depth) => rookieMercy(depth);
 // 2026-11-22: 指数 1.6→1.2。1.6だと4人目を入れるだけで敵HPが約1.58倍になる一方、増える隊員は
 // 深度1の能力なので火力は約3割しか増えず、スキル「編成拡大」を取るとかえって弱くなっていた
 // (スキル監査で海域5に-0.1〜-0.2階層)。1.2で+0.4〜0.5階層の、少し得をする程度になった。
-const ENEMY_PARTY_SCALE_EXP = 1.2;
+// 2027-01-02: 1.2→1.05。追撃(ENEMY_PARTY_EXTRA_HIT)と魚雷の人数補正を足したのに合わせて下げた。
+// 人数監査(sim-meta-progression.mjs --party)で、3人→8人の伸びが 海域2 +1.9・海域3 +2.2・
+// 海域5 +0.5・海域7 +0.6・海域9 +2.5・海域10 +2.2階層、海域2の突破率 8%→30%。
+// 変更前(HPだけ1.2)は 海域2 +2.9階層・突破率 10%→56%で、8人だけ急に簡単になっていた。
+// 1.1・追撃10%も試したが、海域5・7で人数の得がほぼ無く(+0.1〜0.3)、人数を増やすスキルが
+// 損に見えるため採らなかった。3人のときは変わらない。
+const ENEMY_PARTY_SCALE_EXP = 1.05;
 const enemyScale = (crewSize) => Math.max(1, ((crewSize || PARTY_BASE) / PARTY_BASE) ** ENEMY_PARTY_SCALE_EXP);
 const livingCrewCount = (crew) => (crew || []).filter(Boolean).length;
+// 2027-01-02: 人数で増やすのがHPだけだと、人数を増やすほど「隊の合計HPは増えるのに、受ける
+// ダメージの合計は変わらない」ため、守りの面だけ一方的に楽になっていた(シミュレーションでは
+// 8人だけ突破率が跳ね上がる)。敵の1撃の重さは変えずに、4人目から1人につき一定の確率で
+// 敵が同じ手番にもう1回攻撃する(追撃)ようにして、隊が受ける手数を人数に合わせる。
+// 小数点以下は確率で、整数部はそのまま回数に足す(例: 8人なら 0.4 → 40%で2回攻撃)。
+const ENEMY_PARTY_EXTRA_HIT = 0.08;
+const enemyHitsFor = (crewSize) => {
+  const extra = Math.max(0, (crewSize || PARTY_BASE) - PARTY_BASE) * ENEMY_PARTY_EXTRA_HIT;
+  return 1 + Math.floor(extra) + (Math.random() < extra - Math.floor(extra) ? 1 : 0);
+};
 
 function makeEnemy(bookId, depth, crewSize) {
   const b = ENEMY_BOOK[bookId];
@@ -1052,15 +1071,15 @@ const SKILL_TREE = [
     desc: "潜航の開始時に冷却剤が1つ追加される。", struct: { start: "coolant" } },
   // ── 編成拡大 ── 出航できる人数を 3 → 8 まで1人ずつ広げる長い一本道
   { id: "partyI", name: "編成拡大I", cat: "編成", cost: 8, req: null,
-    desc: "出航できる隊員が 3 → 4 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 3 → 4 人になる。隊の人数が多いほど、敵のHPと追撃も増える。", struct: { crewSlots: 1 } },
   { id: "partyII", name: "編成拡大II", cat: "編成", cost: 14, req: "partyI",
-    desc: "出航できる隊員が 4 → 5 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 4 → 5 人になる。隊の人数が多いほど、敵のHPと追撃も増える。", struct: { crewSlots: 1 } },
   { id: "partyIII", name: "編成拡大III", cat: "編成", cost: 20, req: "partyII",
-    desc: "出航できる隊員が 5 → 6 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 5 → 6 人になる。隊の人数が多いほど、敵のHPと追撃も増える。", struct: { crewSlots: 1 } },
   { id: "partyIV", name: "編成拡大IV", cat: "編成", cost: 28, req: "partyIII",
-    desc: "出航できる隊員が 6 → 7 人になる。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 6 → 7 人になる。隊の人数が多いほど、敵のHPと追撃も増える。", struct: { crewSlots: 1 } },
   { id: "partyV", name: "編成拡大V", cat: "編成", cost: 36, req: "partyIV",
-    desc: "出航できる隊員が 7 → 8 人になる(上限)。隊の人数が多いほど敵のHPも増える。", struct: { crewSlots: 1 } },
+    desc: "出航できる隊員が 7 → 8 人になる(上限)。隊の人数が多いほど、敵のHPと追撃も増える。", struct: { crewSlots: 1 } },
 
   // ── 継承 ── 全滅時の持ち帰り枠(死亡してもロスト海域へ残せる装備・遺物の数)。
   // 以前は20段階・総コスト1500超で、ボス撃破で得られる残響片の量と釣り合っておらず
@@ -1480,6 +1499,8 @@ const DEFAULT_META = {
   scanned: {},
   // ── 観測記録(図鑑) ──
   seen: {},          // { [bookId]: true }  遭遇済み
+  relicSeen: {},     // { [relicId]: true } 手に入れたことのある遺物(遺物の記録)
+  partyPick: null,   // 出航編成で前回選んだ人数(null なら上限まで)
   specimens: {},     // { [bookId]: n }     採取した標本の数
   zoneCompRewarded: {}, // { [zoneIdx]: true } 図鑑コンプ報酬の受領済み
   // 主(ボス)が記憶結晶を落とした海域(0-indexed)。各海域の主が記憶結晶を落とすのは最初の1回だけ
@@ -2259,6 +2280,7 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
 .sd-bst-zcard { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 18px;
   aspect-ratio: 3 / 4; scroll-snap-align: start; cursor: pointer; text-align: left; color: var(--ink);
   display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; background: var(--hull); }
+.sd-bst-zcard.relic { aspect-ratio: auto; padding: 14px 16px; }
 .sd-bst-zcard .zc-bg { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; object-fit: cover; }
 .sd-bst-zcard::after { content: ""; position: absolute; inset: 0; z-index: 1;
   background: linear-gradient(180deg, rgba(3,7,17,0) 45%, rgba(3,7,17,.55) 75%, rgba(3,7,17,.92) 100%); }
@@ -2317,6 +2339,13 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   border-radius: 999px; background: var(--hull); border: 1px solid var(--line-2); color: var(--ink-dimmer);
   font-family: var(--mono); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 .sd-forge-fuel-tile.on .ff-badge { background: var(--amber); border-color: var(--amber); color: #04121a; }
+.sd-party-size { display: inline-flex; align-items: center; gap: 6px; }
+.sd-party-size .sd-btn { padding: 3px 10px; min-width: 30px; }
+.sd-party-size .ps-n { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--amber); min-width: 30px; text-align: center; letter-spacing: 0; }
+.sd-forge-mat-use { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.sd-forge-mat-use .sd-btn { padding: 6px 10px; min-width: 34px; }
+.sd-forge-mat-use .fm-lab { font-size: 11.5px; color: var(--ink-dim); }
+.sd-forge-mat-use .fm-n { font-family: var(--mono); font-size: 14px; font-weight: 700; min-width: 28px; text-align: center; }
 /* ── 装着先/装着する物のピッカー(2026-11-11) ──
    以前は「誰に装着する?」の候補を、HPバー+現在装備名+ステータス内訳+専用ボタンの
    大きな詳細カードで並べていた。タップ即装着のアイコンタイルに統一し、クルーの
@@ -3570,7 +3599,8 @@ export default function StillDepths() {
   };
 
   /* ---------- 潜航の開始 ---------- */
-  function startDive(chosenCrew, fromZone = null, carryPickIds = null) {
+  // partySize: 出航編成で選んだ人数。途中の救難信号で増えるのもこの人数まで(空席の数で決まる)。
+  function startDive(chosenCrew, fromZone = null, carryPickIds = null, partySize = null) {
     clearGameState();
     const start = fromZone != null ? fromZone * 10 + 1 : (Math.min(meta.checkpoint, 10) - 1) * 10 + 1;
     // 持ち越し品は、海域を選んでの再挑戦(fromZone 指定あり)でも通常の潜航と同じく適用する。
@@ -3648,12 +3678,13 @@ export default function StillDepths() {
     });
     // 編成枠(3〜8、スキルツリー「編成拡大」で拡張)まで空席を詰めておく。
     // 途中の救難信号での勧誘先を確保するため。
-    const cap = Math.min(PARTY_MAX, PARTY_BASE + struct.crewSlots);
+    const capMax = Math.min(PARTY_MAX, PARTY_BASE + struct.crewSlots);
+    const cap = partySize == null ? capMax : Math.max(base.crew.length, Math.min(capMax, partySize));
     while (base.crew.length < cap) base.crew.push(null);
     // 積み込んだ分(picked)だけをストレージから消費する。選ばれなかった残り
     // (leftoverStorage)は次の潜航のためにそのままストレージへ残す。
     setMeta((prev) => {
-      const m2 = { ...prev, dives: prev.dives + 1, reviveUsedThisRun: false, carried: leftoverStorage };
+      const m2 = { ...prev, dives: prev.dives + 1, reviveUsedThisRun: false, carried: leftoverStorage, ...(partySize != null ? { partyPick: cap } : {}) };
       saveMeta(m2);
       return m2;
     });
@@ -3683,6 +3714,22 @@ export default function StillDepths() {
       return m;
     });
   }
+  // 手に入れた遺物(装着中・収納の中)を、観測記録の「遺物」へ永続登録する。
+  // 遺物が隊に入る経路(残骸・ボス報酬・開始時など)は多いので、個別に足さずに状態から拾う。
+  useEffect(() => {
+    const ids = [...(g.relics || []), ...(g.bag || []).filter((it) => it.kind === "relic")].map((r) => r.relicId).filter(Boolean);
+    if (ids.length === 0) return;
+    setMeta((prev) => {
+      if (!prev) return prev;
+      const relicSeen = { ...(prev.relicSeen || {}) };
+      let changed = false;
+      for (const id of ids) if (!relicSeen[id]) { relicSeen[id] = true; changed = true; }
+      if (!changed) return prev;
+      const m = { ...prev, relicSeen };
+      saveMeta(m);
+      return m;
+    });
+  }, [g.relics, g.bag]);
   // awardSpecimen() の戻り値から、ログに残す「何段まで更新されたか」の一文を作る。
   function specimenProgressText(prog) {
     if (!prog) return "";
@@ -4035,7 +4082,7 @@ export default function StillDepths() {
       ? crew.filter((c) => c && !c.down && c.hp >= c.maxHp * 0.5).map((c) => c.id) : []);
     const count = enemies.length;
     for (let i = 0; i < count; i++) {
-      const e = enemies[i];
+      let e = enemies[i];
       if (!e || e.hp <= 0) continue;
       if (crew.every((c) => !c || c.down)) break;
 
@@ -4079,65 +4126,73 @@ export default function StillDepths() {
           continue;
         }
       }
-      // 標的: 生存クルーからランダム(HPが低い者をやや狙う)
-      const living = crew.filter((c) => c && !c.down);
-      if (living.length === 0) break;
-      const tgt = Math.random() < 0.35
-        ? living.slice().sort((a, b) => a.hp - b.hp)[0]
-        : pick(living);
-      let dmg = Math.max(1, Math.round(e.atk * rnd(0.9, 1.1)) - crewDef(tgt));
-      if (e.boss && e.charge) { dmg = Math.round(dmg * 2); e.charge = false; s = pushLog(s, e.bigLine, true); }
-      if (tgt.guard > 0 || s.guardTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.65));
-      if (s.coolTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.6));
-      if (finCut) dmg = Math.max(1, dmg - 1);
-      // スキル 被弾の軽減 / 土壇場の粘り
-      const flatDR = skillEffectTotal(meta?.skills, "flatDR");
-      if (flatDR > 0) dmg = Math.max(1, dmg - flatDR);
-      const lowHpDR = skillEffectTotal(meta?.skills, "lowHpDR");
-      if (lowHpDR > 0 && tgt.hp <= tgt.maxHp * 0.25) dmg = Math.max(1, Math.round(dmg * (1 - lowHpDR)));
-      // 焼き入れ殻: 1撃の被ダメ上限15
-      // 2026-11-21: 以前は固定値15が上限で、敵の攻撃が90〜150になる海域7以降では被ダメージが
-      // 8〜9割消え、シミュレーションではクリアした全員がこの遺物を装着していた(外すと
-      // クリアまでの潜航回数が約3.7倍)。「一撃で倒されない」保険として最大HPの割合
-      // (TEMPERED_HULL_CAP)を上限にする。35%・50%でもまだ他の遺物より突出して強く(壁での突破率が
-      // 約2.5倍)、70%で星核の欠片・乗員通信網など他の強い遺物と同程度になった。敵の伸び
-      // (ROOKIE_MERCY_END)を1.4倍に上げた後は70%だと再び突出したため、80%にした。
-      if (hasRelic(s, "temperedHull")) dmg = Math.min(dmg, Math.max(1, Math.round(tgt.maxHp * TEMPERED_HULL_CAP)));
-      if (tgt.hp - dmg <= 0 && endureReady.has(tgt.id)) {
-        endureReady.delete(tgt.id);
-        dmg = Math.max(0, tgt.hp - 1);
-        s = pushLog(s, `${tgt.name}は踏みとどまった! HPが1残った。`, true);
-      }
-      tgt.hp = Math.max(0, tgt.hp - dmg);
-      s = addFloat(s, tgt.id, `${dmg}`, "var(--danger)", 19);
-      s = pushLog(s, `${tgt.name}が${dmg}ダメージを受けた。`);
-      if (e.drain) {
-        const rec = Math.round(dmg / 2);
-        e.hp = Math.min(e.maxHp, e.hp + rec);
-        s = addFloat(s, e.id, `回復+${rec}`, "var(--ok)", 14);
-        s = pushLog(s, `${e.name}のHPが${rec}回復した。`);
-      }
-      if (e.burn && Math.random() < 0.35 && !tgt.burning) { tgt.burning = 2; s = pushLog(s, `${tgt.name}が燃えている!`); }
-      if (e.poison && Math.random() < 0.35 && !tgt.poisoned) { tgt.poisoned = 3; s = pushLog(s, `${tgt.name}が毒に侵された。`); }
-      if (tgt.hp <= 0) {
-        tgt.down = true; tgt.cd = 0;
-        s = pushLog(s, `${tgt.name}が戦闘不能になった。`, true);
-        // 乗員通信網: 仲間が倒れると生存者の攻撃力+20%
-        if (hasRelic(s, "crewNet")) {
-          // 2026-11-21: 以前は無制限に加算され、軍医の蘇生→再び戦闘不能を繰り返すと人魚の祝福の
-          // 重ねがけと同じく際限なく積み上がった。加算は CREW_NET_CAP まで(既にそれ以上の
-          // 上昇が乗っている場合=人魚の祝福等は、下げずにそのまま残す)。
-          crew = crew.map((c) => (c && !c.down && c.id !== tgt.id) ? {
-            ...c,
-            buffAtk: Math.max(c.buffAtk || 0, Math.min((c.buffAtk || 0) + 0.2, CREW_NET_CAP)),
-            buffT: Math.max(c.buffT || 0, 3),
-          } : c);
-          s = pushLog(s, "乗員通信網が応答した。生存者の戦意が高まっている。", true);
+      // 人数が4人以上だと、確率で同じ手番にもう1回攻撃する(追撃。enemyHitsFor 参照)
+      const hits = enemyHitsFor(crew.filter((c) => c && !c.down).length);
+      for (let hit = 0; hit < hits; hit++) {
+        // 1回目の攻撃のあとに gRef から配列を取り直しているので、2回目以降は取り直した方の敵を使う
+        // (古い e を書き換えると、吸収の回復などが保存されずに消える)
+        if (hit > 0) { e = enemies[i]; if (!e || e.hp <= 0) break; }
+        // 標的: 生存クルーからランダム(HPが低い者をやや狙う)
+        const living = crew.filter((c) => c && !c.down);
+        if (living.length === 0) break;
+        if (hit > 0) s = pushLog(s, `${e.name}の追撃!`);
+        const tgt = Math.random() < 0.35
+          ? living.slice().sort((a, b) => a.hp - b.hp)[0]
+          : pick(living);
+        let dmg = Math.max(1, Math.round(e.atk * rnd(0.9, 1.1)) - crewDef(tgt));
+        if (e.boss && e.charge) { dmg = Math.round(dmg * 2); e.charge = false; s = pushLog(s, e.bigLine, true); }
+        if (tgt.guard > 0 || s.guardTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.65));
+        if (s.coolTurns > 0) dmg = Math.max(1, Math.round(dmg * 0.6));
+        if (finCut) dmg = Math.max(1, dmg - 1);
+        // スキル 被弾の軽減 / 土壇場の粘り
+        const flatDR = skillEffectTotal(meta?.skills, "flatDR");
+        if (flatDR > 0) dmg = Math.max(1, dmg - flatDR);
+        const lowHpDR = skillEffectTotal(meta?.skills, "lowHpDR");
+        if (lowHpDR > 0 && tgt.hp <= tgt.maxHp * 0.25) dmg = Math.max(1, Math.round(dmg * (1 - lowHpDR)));
+        // 焼き入れ殻: 1撃の被ダメ上限15
+        // 2026-11-21: 以前は固定値15が上限で、敵の攻撃が90〜150になる海域7以降では被ダメージが
+        // 8〜9割消え、シミュレーションではクリアした全員がこの遺物を装着していた(外すと
+        // クリアまでの潜航回数が約3.7倍)。「一撃で倒されない」保険として最大HPの割合
+        // (TEMPERED_HULL_CAP)を上限にする。35%・50%でもまだ他の遺物より突出して強く(壁での突破率が
+        // 約2.5倍)、70%で星核の欠片・乗員通信網など他の強い遺物と同程度になった。敵の伸び
+        // (ROOKIE_MERCY_END)を1.4倍に上げた後は70%だと再び突出したため、80%にした。
+        if (hasRelic(s, "temperedHull")) dmg = Math.min(dmg, Math.max(1, Math.round(tgt.maxHp * TEMPERED_HULL_CAP)));
+        if (tgt.hp - dmg <= 0 && endureReady.has(tgt.id)) {
+          endureReady.delete(tgt.id);
+          dmg = Math.max(0, tgt.hp - 1);
+          s = pushLog(s, `${tgt.name}は踏みとどまった! HPが1残った。`, true);
         }
+        tgt.hp = Math.max(0, tgt.hp - dmg);
+        s = addFloat(s, tgt.id, `${dmg}`, "var(--danger)", 19);
+        s = pushLog(s, `${tgt.name}が${dmg}ダメージを受けた。`);
+        if (e.drain) {
+          const rec = Math.round(dmg / 2);
+          e.hp = Math.min(e.maxHp, e.hp + rec);
+          s = addFloat(s, e.id, `回復+${rec}`, "var(--ok)", 14);
+          s = pushLog(s, `${e.name}のHPが${rec}回復した。`);
+        }
+        if (e.burn && Math.random() < 0.35 && !tgt.burning) { tgt.burning = 2; s = pushLog(s, `${tgt.name}が燃えている!`); }
+        if (e.poison && Math.random() < 0.35 && !tgt.poisoned) { tgt.poisoned = 3; s = pushLog(s, `${tgt.name}が毒に侵された。`); }
+        if (tgt.hp <= 0) {
+          tgt.down = true; tgt.cd = 0;
+          s = pushLog(s, `${tgt.name}が戦闘不能になった。`, true);
+          // 乗員通信網: 仲間が倒れると生存者の攻撃力+20%
+          if (hasRelic(s, "crewNet")) {
+            // 2026-11-21: 以前は無制限に加算され、軍医の蘇生→再び戦闘不能を繰り返すと人魚の祝福の
+            // 重ねがけと同じく際限なく積み上がった。加算は CREW_NET_CAP まで(既にそれ以上の
+            // 上昇が乗っている場合=人魚の祝福等は、下げずにそのまま残す)。
+            crew = crew.map((c) => (c && !c.down && c.id !== tgt.id) ? {
+              ...c,
+              buffAtk: Math.max(c.buffAtk || 0, Math.min((c.buffAtk || 0) + 0.2, CREW_NET_CAP)),
+              buffT: Math.max(c.buffT || 0, 3),
+            } : c);
+            s = pushLog(s, "乗員通信網が応答した。生存者の戦意が高まっている。", true);
+          }
+        }
+        crew = crew.map((c) => c && c.id === tgt.id ? tgt : c);
+        setG({ ...s, enemies, crew }); await sleep(340);
+        s = gRef.current; enemies = s.enemies.map((x) => ({ ...x })); crew = s.crew.map((c) => c ? { ...c } : c);
       }
-      crew = crew.map((c) => c && c.id === tgt.id ? tgt : c);
-      setG({ ...s, enemies, crew }); await sleep(340);
-      s = gRef.current; enemies = s.enemies.map((x) => ({ ...x })); crew = s.crew.map((c) => c ? { ...c } : c);
     }
 
     // ターン終了処理
@@ -4774,7 +4829,7 @@ export default function StillDepths() {
       // HP は一切減らない、という重大な不具合(=「使い所が少ない」の実態はほぼ無効化
       // されていたこと)。map で新しい配列を作る処理と、s を差し替える addFloat の呼び出しを
       // 完全に分離して修正する。
-      const power = bombPower(s.depth);
+      const power = bombPower(s.depth, livingCrewCount(s.crew));
       const newEnemies = s.enemies.map((e) => e.hp <= 0 ? e : { ...e, hp: Math.max(0, e.hp - power) });
       for (const e of s.enemies) {
         if (e.hp > 0) s = addFloat(s, e.id, `${power}`, "#ff9b6b", 21);
@@ -5153,21 +5208,24 @@ export default function StillDepths() {
   // 表示と必ず同じ計算を使うため)。
   // fuelIds には通常の持ち越しアイテムIDに加えて、強化素材(数値プール)を表す
   // FORGE_MATERIAL_ID を1個だけ含められる(選ぶと最大Lvまでに必要な分だけを手持ちから投入する)。
-  const forgeGear = (gearId, fuelIds) => {
+  // materialCap: 強化素材を使う上限(null なら最大Lvまでに必要な分すべて)。レビューの「素材が
+  // まとまっていて分けて使えない」への対応で、鍛冶の画面から使う数を選べるようにした。
+  const forgeGear = (gearId, fuelIds, materialCap = null) => {
     setMeta((prev) => {
       const carried = prev.carried || [];
       const gear = carried.find((x) => x.id === gearId && x.kind === "gear");
       if (!gear) return prev;
       if ((gear.forgeLv || 0) >= FORGE_LV_MAX) return prev;
       const materialAvail = prev.forgeMaterial || 0;
+      const materialPool = materialCap == null ? materialAvail : Math.max(0, Math.min(materialAvail, Math.floor(materialCap)));
       // 連打やタイミングのズレで「選んだ時点では持っていたが、今はもう無い」素材が
       // 混ざっていても、ここで実体を再確認して黙って除外する(ガードと適用を同じ
       // updater内で行う=二重消費・存在しない素材の消費を防ぐ)。
       const plan = [];
       for (const fid of fuelIds) {
         if (fid === FORGE_MATERIAL_ID) {
-          if (materialAvail > 0 && !plan.some((p) => p.kind === "material")) {
-            plan.push({ id: fid, unit: { pool: materialAvail }, kind: "material" });
+          if (materialPool > 0 && !plan.some((p) => p.kind === "material")) {
+            plan.push({ id: fid, unit: { pool: materialPool }, kind: "material" });
           }
         } else {
           const fuel = carried.find((x) => x.id === fid && isForgeFuel(x));
@@ -6442,7 +6500,7 @@ export default function StillDepths() {
                               <Cell item={grp.length > 1 ? { ...it, name: `${it.name} ×${grp.length}` } : it}
                                 actionLabel={g.phase === "battle" ? "使用(ターン消費)" : "使用"}
                                 onClick={() => consumeItem(unlocked[0] || it)}
-                                sub={CONSUMABLES[it.itemId]?.kind === "bomb" ? `固定ダメージ ${bombPower(g.depth)}(敵全体)`
+                                sub={CONSUMABLES[it.itemId]?.kind === "bomb" ? `固定ダメージ ${bombPower(g.depth, livingCrewCount(g.crew))}(敵全体)`
                                   : it.starter ? "潜航開始時の支給品(持ち帰り不可)" : undefined} />
                               <DiscardRowGroup items={grp} />
                             </div>
@@ -7427,6 +7485,14 @@ function NewGameReviewOverlay({ g, meta, storageN, onClose, onConfirm }) {
 function BestiaryOverlay({ meta, tabBar }) {
   const [zi, setZi] = useState(null);
   const [sel, setSel] = useState(null); // { id, isBoss, isMutant }
+  // 遺物の記録(レビューの「遺物図鑑がほしい」への対応)。relicView=一覧、relicSel=詳細の遺物ID
+  const [relicView, setRelicView] = useState(false);
+  const [relicSel, setRelicSel] = useState(null);
+  const relicSeen = meta?.relicSeen || {};
+  const relicSeenN = RELICS.filter((r) => relicSeen[r.id]).length;
+  // 画面を切り替えたら先頭から見せる(前の一覧のスクロール位置が残ると1行目が欠ける)
+  const bodyRef = useRef(null);
+  useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0; }, [zi, sel, relicView, relicSel]);
   const seen = meta?.seen || {};
   const scanned = meta?.scanned || {};
   const specimens = meta?.specimens || {};
@@ -7507,12 +7573,34 @@ function BestiaryOverlay({ meta, tabBar }) {
   // オーバーレイ自体を閉じる操作は常時表示のタブバー(メイン等)が担うので、ここでは
   // 「一段戻る」だけを扱う(最上位からさらに戻る動作は無い=何もしない)。
   const goBack = () => {
+    if (relicSel) { setRelicSel(null); return; }
+    if (relicView) { setRelicView(false); return; }
     if (sel) { setSel(null); return; }
     if (zi != null) { setZi(null); return; }
   };
 
   const zoneBg = zi != null ? zoneBgUrl(zi) : null;
-  const drilledIn = zi != null;
+  const drilledIn = zi != null || relicView;
+
+  function RelicDetail() {
+    const r = RELICS.find((x) => x.id === relicSel);
+    if (!r) return null;
+    const rar = rarityOf(r.rarity);
+    const minZone = (RELIC_MIN_ZONE[r.id] || 0) + 1;
+    return (
+      <div>
+        <div className="sd-bst-hero">
+          <Icon assetId={r.id} size={200} color={rar.color} />
+        </div>
+        <div style={{ fontFamily: "var(--mono)", fontSize: 12, color: rar.color }}>{rar.label}</div>
+        <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{r.name}</div>
+        <div className="sd-bst-lore">{r.desc}</div>
+        <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--ink-dimmer)", marginTop: 8 }}>
+          {minZone > 1 ? `海域 ${minZone} から見つかる` : "海域 1 から見つかる"}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="sd-fs-root sd-fs-meta">
@@ -7522,15 +7610,39 @@ function BestiaryOverlay({ meta, tabBar }) {
       {zoneBg && <img className="sd-fs-bg" src={zoneBg} alt="" />}
       <div className="sd-fs-top">
         <h2>観 測 記 録</h2>
-        {zi == null && !sel && <div className="sd-sub" style={{ margin: "6px 0 0" }}>記録 {totalSeen} / {totalAll} 種</div>}
+        {zi == null && !sel && !relicView && <div className="sd-sub" style={{ margin: "6px 0 0" }}>記録 {totalSeen} / {totalAll} 種</div>}
+        {relicView && !relicSel && <div className="sd-sub" style={{ margin: "6px 0 0" }}>遺物 {relicSeenN} / {RELICS.length} 種</div>}
         {zi != null && !sel && <div className="sd-sub" style={{ margin: "6px 0 0" }}>海域 {zi + 1} {ZONES[zi].name}</div>}
       </div>
 
-      <div className="sd-fs-body">
-        {zi == null ? (
-          zones.length === 0
+      <div className="sd-fs-body" ref={bodyRef}>
+        {relicView ? (relicSel ? <RelicDetail /> : (
+          <div className="sd-bst-grid">
+            {RELICS.map((r) => {
+              const got = !!relicSeen[r.id];
+              return (
+                <div key={r.id} className={`sd-bst-cell ${got ? "" : "unseen"}`}
+                  onClick={got ? () => setRelicSel(r.id) : undefined}>
+                  <div className="sd-bst-icon">
+                    {got
+                      ? <Icon assetId={r.id} size={36} color={rarityOf(r.rarity).color} />
+                      : <span style={{ fontSize: 13, color: "var(--ink-dimmer)", fontWeight: 700 }}>?</span>}
+                  </div>
+                  <div className="bn">{got ? r.name : "???"}</div>
+                </div>
+              );
+            })}
+          </div>
+        )) : zi == null ? (
+          zones.length === 0 && relicSeenN === 0
             ? <div className="sd-sub" style={{ textAlign: "center", padding: "24px 0" }}>まだ記録がありません。<br />潜航して生物と遭遇すると記録されます。</div>
             : <div className="sd-bst-descent">
+                {relicSeenN > 0 && (
+                  <button className="sd-bst-zcard relic" onClick={() => setRelicView(true)}>
+                    <div className="zn">遺物</div>
+                    <div className="zp">記録 {relicSeenN}/{RELICS.length}</div>
+                  </button>
+                )}
                 {zones.map(({ z, i }) => {
                   const st = zoneBestiaryStatus(i, meta);
                   const bg = zoneBgUrl(i);
@@ -8105,7 +8217,8 @@ function HelpOverlay({ tabBar }) {
                 <div>・連れて行くクルーは<b style={{ color: "var(--ink)" }}>潜航開始時に名簿から無作為に選ばれます</b>(プレイヤーが手動で選ぶ方式ではありません)。名簿に登録されている職種が多いほど、毎回違う顔ぶれで出航することになります。</div>
                 <div>・名簿の母集団は、<b style={{ color: "var(--ink)" }}>常設の基本3職(銛撃手・医療士・観測士)</b>と、<b style={{ color: "var(--ink)" }}>潜航中の救難信号で見つけて加入させた職種</b>です(下記「救難信号」参照)。見つけた職種は以後ずっと名簿に残り、抽選対象になります。</div>
                 <div>・連れて行ける人数(編成枠)は既定3人で、スキルツリー「編成拡大I〜V」でひとりずつ最大8人まで広げられます。名簿の職種数が編成枠より少ない場合は、足りない分は<b style={{ color: "var(--ink)" }}>空席</b>のまま出航します(空席は潜航中に救難信号で見つけた人を迎え入れる枠として使えます)。</div>
-                <div>・隊の人数が増えるほど、<b style={{ color: "var(--ink)" }}>敵と主の最大HPも増えます</b>(3人のときを1倍として、{[4, 5, 6, 7, 8].map((n) => `${n}人で約${enemyScale(n).toFixed(1)}倍`).join("、")})。敵の攻撃力と装甲、出現する数は人数では変わりません。人数は、その戦闘が始まる時に隊にいるクルーで数えます(空席は数えません)。</div>
+                <div>・出航する人数は、出航編成の画面で、スキル「編成拡大」で広げた上限までの範囲で選べます。少ない人数で出航すると、途中の救難信号で加わるのもその人数までです。</div>
+                <div>・隊の人数が増えるほど、<b style={{ color: "var(--ink)" }}>敵と主の最大HPも増えます</b>(3人のときを1倍として、{[4, 5, 6, 7, 8].map((n) => `${n}人で約${enemyScale(n).toFixed(1)}倍`).join("、")})。4人目からは、敵が同じ手番にもう一度攻撃する(追撃)ことがあります(1人増えるごとに8%、8人で40%)。敵の1撃の強さと装甲、出現する数は人数では変わりません。魚雷のダメージは、敵のHPと同じ倍率で増えます。HPの倍率は、その戦闘が始まる時に隊にいるクルーで数えます(空席は数えません)。</div>
                 <div>・結果が気に入らない時は、出航編成画面の「再抽選」ボタンで残響片{CREW_REROLL_COST}を払って選び直せます(回数制限はありませんが、残響片が足りないと押せません)。</div>
               </div>
             </HelpSection>
@@ -8214,7 +8327,7 @@ function HelpOverlay({ tabBar }) {
             </HelpSection>
             <HelpSection title="レア度">
               <div className="sd-sub" style={{ marginBottom: 8 }}>
-                装備(耐圧服/増幅器/武器)と遺物には5段階のレア度があります。レア度が高いほど性能が良く、深い海域ほど高レアが出やすくなります。クルーにレア度の差は無く、深い場所の救難信号で出会うクルーほど能力が高くなります。
+                装備(耐圧服/増幅器/武器)と遺物には5段階のレア度があります。レア度が高いほど性能が良く、深い海域ほど高レアが出やすくなります。クルーは今のところ全員☆1で、レア度の違いはありません。深い場所の救難信号で出会うクルーほど能力が高くなります。
               </div>
               <table className="sd-tbl">
                 <thead><tr><th>レア度</th><th>基礎性能倍率</th></tr></thead>
@@ -8352,6 +8465,7 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
   const [selGearId, setSelGearId] = useState(null);
   const [selFuelIds, setSelFuelIds] = useState([]); // 選んだ順。強化素材は最大1件だけ含む
   const [lastResult, setLastResult] = useState(null); // 直前の適用結果(LVが変わった表記用)
+  const [materialCap, setMaterialCap] = useState(null); // 強化素材を使う数の上限(null=最大Lvまで)
   const carried = meta?.carried || [];
   const material = meta?.forgeMaterial || 0;
   // 強化素材(遺物が帰還時に変換された数値)を、通常のアイテム燃料と同じ一覧・同じ
@@ -8365,15 +8479,19 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
     .sort((a, b) => (b.forgeLv || 0) - (a.forgeLv || 0) || rarityIdx(b.rarity) - rarityIdx(a.rarity));
   const selGear = gearList.find((g) => g.id === selGearId) || null;
   const selMaxed = (selGear?.forgeLv || 0) >= FORGE_LV_MAX;
-  const fuelUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID
-    ? Math.min(material, selGear ? forgeUnitsToMax(selGear.forgeLv || 0, selGear.forgeProgress || 0) : material)
-    : rarityIdx(fuel.rarity) + 1;
-  // シミュレーション用: 強化素材は「必要な分だけ使うプール」として渡す
-  const fuelSimUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? { pool: material } : rarityIdx(fuel.rarity) + 1;
+  // 強化素材で使える最大の数(最大Lvまでに必要な分と手持ちの少ない方)と、次のLvまでに要る数
+  const materialMax = selGear ? Math.min(material, forgeUnitsToMax(selGear.forgeLv || 0, selGear.forgeProgress || 0)) : material;
+  const materialNext = selGear && !selMaxed
+    ? Math.min(materialMax, Math.max(1, forgeLevelCost(selGear.forgeLv || 0) - (selGear.forgeProgress || 0)))
+    : materialMax;
+  const materialUse = materialCap == null ? materialMax : Math.max(1, Math.min(materialMax, materialCap));
+  const fuelUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? materialUse : rarityIdx(fuel.rarity) + 1;
+  // シミュレーション用: 強化素材は「必要な分だけ使うプール」として渡す(使う数を選んでいればその数まで)
+  const fuelSimUnit = (fuel) => fuel.id === FORGE_MATERIAL_ID ? { pool: materialUse } : rarityIdx(fuel.rarity) + 1;
   // 選択順を保ったまま、まだ実在する素材だけに絞る(連打等で消えた物を弾く)
   const selectedFuels = selFuelIds.map((id) => fuels.find((f) => f.id === id)).filter(Boolean);
 
-  const pickGear = (id) => { setSelGearId((cur) => (cur === id ? null : id)); setSelFuelIds([]); setLastResult(null); };
+  const pickGear = (id) => { setSelGearId((cur) => (cur === id ? null : id)); setSelFuelIds([]); setLastResult(null); setMaterialCap(null); };
   const toggleFuel = (id) => { setSelFuelIds((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]); setLastResult(null); };
 
   // プレビュー: 実際の適用(forgeGear)と全く同じ simulateForge を通すことで、
@@ -8388,8 +8506,9 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
     // 2026-11-10: 「何を使用したかはあまり重要でないので非表示で」という要望を受け、
     // 結果表示から使用素材の内訳(旧usedLabel)を削除した。Lvの変化だけ分かれば十分。
     setLastResult({ gearName: selGear.name, from: selGear.forgeLv || 0, to: preview.lv });
-    onForge(selGear.id, selFuelIds);
+    onForge(selGear.id, selFuelIds, selFuelIds.includes(FORGE_MATERIAL_ID) ? materialUse : null);
     setSelFuelIds([]);
+    setMaterialCap(null);
   };
 
   return (
@@ -8501,6 +8620,22 @@ function ForgeOverlay({ meta, onForge, tabBar }) {
               </div>
             )}
 
+            {/* 強化素材を選んでいる時だけ、使う数を選べる(既定は最大Lvまでに必要な分) */}
+            {selFuelIds.includes(FORGE_MATERIAL_ID) && materialMax > 0 && (
+              <div className="sd-forge-mat-use" role="group" aria-label="強化素材を使う数">
+                <span className="fm-lab">強化素材</span>
+                <button className="sd-btn" aria-label="1つ減らす" disabled={materialUse <= 1}
+                  onClick={() => { setMaterialCap(Math.max(1, materialUse - 1)); setLastResult(null); }}>−</button>
+                <span className="fm-n">{materialUse}</span>
+                <button className="sd-btn" aria-label="1つ増やす" disabled={materialUse >= materialMax}
+                  onClick={() => { setMaterialCap(Math.min(materialMax, materialUse + 1)); setLastResult(null); }}>+</button>
+                <button className={`sd-btn ${materialUse === materialNext ? "on" : ""}`}
+                  onClick={() => { setMaterialCap(materialNext); setLastResult(null); }}>次のLvまで</button>
+                <button className={`sd-btn ${materialUse === materialMax ? "on" : ""}`}
+                  onClick={() => { setMaterialCap(null); setLastResult(null); }}>最大</button>
+              </div>
+            )}
+
             {preview && (
               <div className="sd-note" style={{ marginBottom: 10 }}>
                 {preview.levelsGained > 0
@@ -8601,11 +8736,12 @@ function StorageOverlay({ meta, storageN, onDiscard, onToggleLock, tabBar }) {
 // ダイブ開始時のランダム編成抽選。名簿(救難信号で見つけた職種+常設の基本3職)から、
 // 重複なく最大partyN人を無作為に選ぶ。名簿がpartyN未満なら空席のまま返す
 // (空席は潜航中の救難信号での勧誘先として機能する。recruit() 参照)。
-function pickRandomCrew(meta, partyN) {
+function pickRandomCrew(meta, partyN, exclude = []) {
   const previewBand = gearBandOf(Math.max(1, (Math.min(meta.checkpoint || 1, 10) - 1) * 10));
   const types = (meta.roster || []).slice();
   for (const b of ["harpoon", "medic", "scanner"]) if (!types.includes(b)) types.push(b);
-  const pool = types.filter((t) => CREW_TYPES[t]);
+  // exclude: すでに編成にいる職種(人数を増やしたときに、同じ職種を2人入れないため)
+  const pool = types.filter((t) => CREW_TYPES[t] && !exclude.includes(t));
   const shuffled = pool.slice();
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -8626,10 +8762,22 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
   const structC = skillStructural(meta.skills);
   const relicN = Math.max(meta.relicSlots || 1, structC.relicFloor);
   const carryN = (meta.carrySlots || 1) + structC.carryBonus;
-  const partyN = partyCap(meta.skills);
+  const partyMax = partyCap(meta.skills);
   const totalKinds = Object.keys(CREW_TYPES).length;
-
+  // 2027-01-02: 出航する人数を、習得した上限(partyMax)までの範囲で選べるようにした。レビューの
+  // 「人数を増やすスキルを取ると戻せない」「人数を選べるように」への対応。人数が多いほど敵の
+  // HPと追撃も増える(enemyScale / enemyHitsFor)ので、少ない人数を選んでも損はしない。
+  // 前回選んだ人数(meta.partyPick)を次の出航でも使う。
+  const [partyN, setPartyN] = useState(() => Math.max(PARTY_BASE, Math.min(partyMax, meta.partyPick || partyMax)));
   const [crew, setCrew] = useState(() => pickRandomCrew(meta, partyN));
+  const changePartyN = (n) => {
+    const next = Math.max(PARTY_BASE, Math.min(partyMax, n));
+    if (next === partyN) return;
+    setPartyN(next);
+    setCrew((cur) => next < cur.length
+      ? cur.slice(0, next)
+      : [...cur, ...pickRandomCrew(meta, next - cur.length, cur.map((c) => c.type))]);
+  };
   const canReroll = (meta.shards || 0) >= CREW_REROLL_COST;
   const reroll = () => {
     if (!canReroll) return;
@@ -8743,7 +8891,16 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
             </div>
           )}
 
-          <div className="sd-lab">今回の編成(ランダム)</div>
+          <div className="sd-lab" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ flex: 1 }}>今回の編成(ランダム)</span>
+            {partyMax > PARTY_BASE && (
+              <span className="sd-party-size" role="group" aria-label="出航する人数">
+                <button className="sd-btn sm" aria-label="人数を減らす" disabled={partyN <= PARTY_BASE} onClick={() => changePartyN(partyN - 1)}>−</button>
+                <span className="ps-n">{partyN}人</span>
+                <button className="sd-btn sm" aria-label="人数を増やす" disabled={partyN >= partyMax} onClick={() => changePartyN(partyN + 1)}>+</button>
+              </span>
+            )}
+          </div>
           <div className="sd-grid" style={{ paddingBottom: 12 }}>
             {crew.map((c) => (
               <Cell key={c.id} item={c} on
@@ -8769,7 +8926,7 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
               <Repeat size={13} style={{ verticalAlign: -2, marginRight: 4 }} />再抽選({CREW_REROLL_COST})
             </button>
             <button className="sd-btn pri" disabled={crew.length === 0}
-              onClick={() => onStart(crew, pendingZone, carryPick)}>
+              onClick={() => onStart(crew, pendingZone, carryPick, partyN)}>
               {crew.length === 0 ? "名簿が空です" : "この編成で潜航する ↓"}
             </button>
           </div>
