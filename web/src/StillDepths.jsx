@@ -883,18 +883,21 @@ const bossMercy = (depth) => rookieMercy(depth);
 // 2026-11-22: 指数 1.6→1.2。1.6だと4人目を入れるだけで敵HPが約1.58倍になる一方、増える隊員は
 // 深度1の能力なので火力は約3割しか増えず、スキル「編成拡大」を取るとかえって弱くなっていた
 // (スキル監査で海域5に-0.1〜-0.2階層)。1.2で+0.4〜0.5階層の、少し得をする程度になった。
-// 2027-01-02: 1.2→1.1。追撃(ENEMY_PARTY_EXTRA_HIT)と魚雷の人数補正を足したのに合わせて下げた。
-// 人数監査(sim-meta-progression.mjs --party)で、3人→8人で海域2の進み 6.4→7.4階層・突破率
-// 9%→23%(変更前は 6.1→9.0階層・10%→56%で、8人だけ急に簡単になっていた)。3人のときは変わらない。
-const ENEMY_PARTY_SCALE_EXP = 1.1;
+// 2027-01-02: 1.2→1.05。追撃(ENEMY_PARTY_EXTRA_HIT)と魚雷の人数補正を足したのに合わせて下げた。
+// 人数監査(sim-meta-progression.mjs --party)で、3人→8人の伸びが 海域2 +1.9・海域3 +2.2・
+// 海域5 +0.5・海域7 +0.6・海域9 +2.5・海域10 +2.2階層、海域2の突破率 8%→30%。
+// 変更前(HPだけ1.2)は 海域2 +2.9階層・突破率 10%→56%で、8人だけ急に簡単になっていた。
+// 1.1・追撃10%も試したが、海域5・7で人数の得がほぼ無く(+0.1〜0.3)、人数を増やすスキルが
+// 損に見えるため採らなかった。3人のときは変わらない。
+const ENEMY_PARTY_SCALE_EXP = 1.05;
 const enemyScale = (crewSize) => Math.max(1, ((crewSize || PARTY_BASE) / PARTY_BASE) ** ENEMY_PARTY_SCALE_EXP);
 const livingCrewCount = (crew) => (crew || []).filter(Boolean).length;
 // 2027-01-02: 人数で増やすのがHPだけだと、人数を増やすほど「隊の合計HPは増えるのに、受ける
 // ダメージの合計は変わらない」ため、守りの面だけ一方的に楽になっていた(シミュレーションでは
 // 8人だけ突破率が跳ね上がる)。敵の1撃の重さは変えずに、4人目から1人につき一定の確率で
 // 敵が同じ手番にもう1回攻撃する(追撃)ようにして、隊が受ける手数を人数に合わせる。
-// 小数点以下は確率で、整数部はそのまま回数に足す(例: 8人なら 0.5 → 50%で2回攻撃)。
-const ENEMY_PARTY_EXTRA_HIT = 0.1;
+// 小数点以下は確率で、整数部はそのまま回数に足す(例: 8人なら 0.4 → 40%で2回攻撃)。
+const ENEMY_PARTY_EXTRA_HIT = 0.08;
 const enemyHitsFor = (crewSize) => {
   const extra = Math.max(0, (crewSize || PARTY_BASE) - PARTY_BASE) * ENEMY_PARTY_EXTRA_HIT;
   return 1 + Math.floor(extra) + (Math.random() < extra - Math.floor(extra) ? 1 : 0);
@@ -1497,6 +1500,7 @@ const DEFAULT_META = {
   // ── 観測記録(図鑑) ──
   seen: {},          // { [bookId]: true }  遭遇済み
   relicSeen: {},     // { [relicId]: true } 手に入れたことのある遺物(遺物の記録)
+  partyPick: null,   // 出航編成で前回選んだ人数(null なら上限まで)
   specimens: {},     // { [bookId]: n }     採取した標本の数
   zoneCompRewarded: {}, // { [zoneIdx]: true } 図鑑コンプ報酬の受領済み
   // 主(ボス)が記憶結晶を落とした海域(0-indexed)。各海域の主が記憶結晶を落とすのは最初の1回だけ
@@ -2335,6 +2339,9 @@ html, body { height: 100%; overflow-x: hidden; background: var(--abyss); }
   border-radius: 999px; background: var(--hull); border: 1px solid var(--line-2); color: var(--ink-dimmer);
   font-family: var(--mono); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 .sd-forge-fuel-tile.on .ff-badge { background: var(--amber); border-color: var(--amber); color: #04121a; }
+.sd-party-size { display: inline-flex; align-items: center; gap: 6px; }
+.sd-party-size .sd-btn { padding: 3px 10px; min-width: 30px; }
+.sd-party-size .ps-n { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--amber); min-width: 30px; text-align: center; letter-spacing: 0; }
 .sd-forge-mat-use { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .sd-forge-mat-use .sd-btn { padding: 6px 10px; min-width: 34px; }
 .sd-forge-mat-use .fm-lab { font-size: 11.5px; color: var(--ink-dim); }
@@ -3592,7 +3599,8 @@ export default function StillDepths() {
   };
 
   /* ---------- 潜航の開始 ---------- */
-  function startDive(chosenCrew, fromZone = null, carryPickIds = null) {
+  // partySize: 出航編成で選んだ人数。途中の救難信号で増えるのもこの人数まで(空席の数で決まる)。
+  function startDive(chosenCrew, fromZone = null, carryPickIds = null, partySize = null) {
     clearGameState();
     const start = fromZone != null ? fromZone * 10 + 1 : (Math.min(meta.checkpoint, 10) - 1) * 10 + 1;
     // 持ち越し品は、海域を選んでの再挑戦(fromZone 指定あり)でも通常の潜航と同じく適用する。
@@ -3670,12 +3678,13 @@ export default function StillDepths() {
     });
     // 編成枠(3〜8、スキルツリー「編成拡大」で拡張)まで空席を詰めておく。
     // 途中の救難信号での勧誘先を確保するため。
-    const cap = Math.min(PARTY_MAX, PARTY_BASE + struct.crewSlots);
+    const capMax = Math.min(PARTY_MAX, PARTY_BASE + struct.crewSlots);
+    const cap = partySize == null ? capMax : Math.max(base.crew.length, Math.min(capMax, partySize));
     while (base.crew.length < cap) base.crew.push(null);
     // 積み込んだ分(picked)だけをストレージから消費する。選ばれなかった残り
     // (leftoverStorage)は次の潜航のためにそのままストレージへ残す。
     setMeta((prev) => {
-      const m2 = { ...prev, dives: prev.dives + 1, reviveUsedThisRun: false, carried: leftoverStorage };
+      const m2 = { ...prev, dives: prev.dives + 1, reviveUsedThisRun: false, carried: leftoverStorage, ...(partySize != null ? { partyPick: cap } : {}) };
       saveMeta(m2);
       return m2;
     });
@@ -8208,7 +8217,8 @@ function HelpOverlay({ tabBar }) {
                 <div>・連れて行くクルーは<b style={{ color: "var(--ink)" }}>潜航開始時に名簿から無作為に選ばれます</b>(プレイヤーが手動で選ぶ方式ではありません)。名簿に登録されている職種が多いほど、毎回違う顔ぶれで出航することになります。</div>
                 <div>・名簿の母集団は、<b style={{ color: "var(--ink)" }}>常設の基本3職(銛撃手・医療士・観測士)</b>と、<b style={{ color: "var(--ink)" }}>潜航中の救難信号で見つけて加入させた職種</b>です(下記「救難信号」参照)。見つけた職種は以後ずっと名簿に残り、抽選対象になります。</div>
                 <div>・連れて行ける人数(編成枠)は既定3人で、スキルツリー「編成拡大I〜V」でひとりずつ最大8人まで広げられます。名簿の職種数が編成枠より少ない場合は、足りない分は<b style={{ color: "var(--ink)" }}>空席</b>のまま出航します(空席は潜航中に救難信号で見つけた人を迎え入れる枠として使えます)。</div>
-                <div>・隊の人数が増えるほど、<b style={{ color: "var(--ink)" }}>敵と主の最大HPも増えます</b>(3人のときを1倍として、{[4, 5, 6, 7, 8].map((n) => `${n}人で約${enemyScale(n).toFixed(1)}倍`).join("、")})。4人目からは、敵が同じ手番にもう一度攻撃する(追撃)ことがあります(1人増えるごとに10%、8人で50%)。敵の1撃の強さと装甲、出現する数は人数では変わりません。魚雷のダメージは、敵のHPと同じ倍率で増えます。HPの倍率は、その戦闘が始まる時に隊にいるクルーで数えます(空席は数えません)。</div>
+                <div>・出航する人数は、出航編成の画面で、スキル「編成拡大」で広げた上限までの範囲で選べます。少ない人数で出航すると、途中の救難信号で加わるのもその人数までです。</div>
+                <div>・隊の人数が増えるほど、<b style={{ color: "var(--ink)" }}>敵と主の最大HPも増えます</b>(3人のときを1倍として、{[4, 5, 6, 7, 8].map((n) => `${n}人で約${enemyScale(n).toFixed(1)}倍`).join("、")})。4人目からは、敵が同じ手番にもう一度攻撃する(追撃)ことがあります(1人増えるごとに8%、8人で40%)。敵の1撃の強さと装甲、出現する数は人数では変わりません。魚雷のダメージは、敵のHPと同じ倍率で増えます。HPの倍率は、その戦闘が始まる時に隊にいるクルーで数えます(空席は数えません)。</div>
                 <div>・結果が気に入らない時は、出航編成画面の「再抽選」ボタンで残響片{CREW_REROLL_COST}を払って選び直せます(回数制限はありませんが、残響片が足りないと押せません)。</div>
               </div>
             </HelpSection>
@@ -8726,11 +8736,12 @@ function StorageOverlay({ meta, storageN, onDiscard, onToggleLock, tabBar }) {
 // ダイブ開始時のランダム編成抽選。名簿(救難信号で見つけた職種+常設の基本3職)から、
 // 重複なく最大partyN人を無作為に選ぶ。名簿がpartyN未満なら空席のまま返す
 // (空席は潜航中の救難信号での勧誘先として機能する。recruit() 参照)。
-function pickRandomCrew(meta, partyN) {
+function pickRandomCrew(meta, partyN, exclude = []) {
   const previewBand = gearBandOf(Math.max(1, (Math.min(meta.checkpoint || 1, 10) - 1) * 10));
   const types = (meta.roster || []).slice();
   for (const b of ["harpoon", "medic", "scanner"]) if (!types.includes(b)) types.push(b);
-  const pool = types.filter((t) => CREW_TYPES[t]);
+  // exclude: すでに編成にいる職種(人数を増やしたときに、同じ職種を2人入れないため)
+  const pool = types.filter((t) => CREW_TYPES[t] && !exclude.includes(t));
   const shuffled = pool.slice();
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -8751,10 +8762,22 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
   const structC = skillStructural(meta.skills);
   const relicN = Math.max(meta.relicSlots || 1, structC.relicFloor);
   const carryN = (meta.carrySlots || 1) + structC.carryBonus;
-  const partyN = partyCap(meta.skills);
+  const partyMax = partyCap(meta.skills);
   const totalKinds = Object.keys(CREW_TYPES).length;
-
+  // 2027-01-02: 出航する人数を、習得した上限(partyMax)までの範囲で選べるようにした。レビューの
+  // 「人数を増やすスキルを取ると戻せない」「人数を選べるように」への対応。人数が多いほど敵の
+  // HPと追撃も増える(enemyScale / enemyHitsFor)ので、少ない人数を選んでも損はしない。
+  // 前回選んだ人数(meta.partyPick)を次の出航でも使う。
+  const [partyN, setPartyN] = useState(() => Math.max(PARTY_BASE, Math.min(partyMax, meta.partyPick || partyMax)));
   const [crew, setCrew] = useState(() => pickRandomCrew(meta, partyN));
+  const changePartyN = (n) => {
+    const next = Math.max(PARTY_BASE, Math.min(partyMax, n));
+    if (next === partyN) return;
+    setPartyN(next);
+    setCrew((cur) => next < cur.length
+      ? cur.slice(0, next)
+      : [...cur, ...pickRandomCrew(meta, next - cur.length, cur.map((c) => c.type))]);
+  };
   const canReroll = (meta.shards || 0) >= CREW_REROLL_COST;
   const reroll = () => {
     if (!canReroll) return;
@@ -8868,7 +8891,16 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
             </div>
           )}
 
-          <div className="sd-lab">今回の編成(ランダム)</div>
+          <div className="sd-lab" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ flex: 1 }}>今回の編成(ランダム)</span>
+            {partyMax > PARTY_BASE && (
+              <span className="sd-party-size" role="group" aria-label="出航する人数">
+                <button className="sd-btn sm" aria-label="人数を減らす" disabled={partyN <= PARTY_BASE} onClick={() => changePartyN(partyN - 1)}>−</button>
+                <span className="ps-n">{partyN}人</span>
+                <button className="sd-btn sm" aria-label="人数を増やす" disabled={partyN >= partyMax} onClick={() => changePartyN(partyN + 1)}>+</button>
+              </span>
+            )}
+          </div>
           <div className="sd-grid" style={{ paddingBottom: 12 }}>
             {crew.map((c) => (
               <Cell key={c.id} item={c} on
@@ -8894,7 +8926,7 @@ function CrewSelect({ meta, setMeta, onStart, pendingZone }) {
               <Repeat size={13} style={{ verticalAlign: -2, marginRight: 4 }} />再抽選({CREW_REROLL_COST})
             </button>
             <button className="sd-btn pri" disabled={crew.length === 0}
-              onClick={() => onStart(crew, pendingZone, carryPick)}>
+              onClick={() => onStart(crew, pendingZone, carryPick, partyN)}>
               {crew.length === 0 ? "名簿が空です" : "この編成で潜航する ↓"}
             </button>
           </div>

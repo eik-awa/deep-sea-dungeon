@@ -48,11 +48,11 @@ describe("隊の人数による敵の追撃", () => {
 });
 
 describe("魚雷の威力は人数による敵のHPの倍率に合わせる", () => {
-  it("6人のとき、魚雷の固定ダメージは敵のHPと同じ倍率(2^1.1)で増える", async () => {
+  it("6人のとき、魚雷の固定ダメージは敵のHPと同じ倍率(2^1.05)で増える", async () => {
     const torpedo = { id: "bomb-1", kind: "item", itemId: "torpedo", name: "小型魚雷", asset: "torpedo", rarity: "std" };
     const crew = party(6);
-    // depth=5 → 3人なら 40+5*4 = 60。6人なら round(60 * 2^1.1) = 129
-    const expected = Math.round(60 * 2 ** 1.1);
+    // depth=5 → 3人なら 40+5*4 = 60。6人なら round(60 * 2^1.05) = 124
+    const expected = Math.round(60 * 2 ** 1.05);
     const game = baseGame({ phase: "battle", crew, enemies: [{ ...enemy(), hp: 500, maxHp: 500 }], turnIdx: 0, depth: 5, bag: [torpedo], bagOpen: true });
     const { container } = await renderGame({ game });
     openItemsTab(container);
